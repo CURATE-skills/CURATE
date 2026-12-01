@@ -1662,18 +1662,29 @@ def _when(ts: str | None) -> str:
         return ts
 
 
-RUN_STATUSES = ("active", "finished", "not invoked", "torn down")
+RUN_STATUSES = ("active", "finished", "not invoked", "not launched", "torn down")
+
+
+def _run_target(st: dict) -> str:
+    """The target a run was opened for: "faasr" or "pegasus"."""
+    return (st.get("execution") or {}).get("target") or \
+        ("pegasus" if st.get("deploy_choice") == "pegasus" else "faasr")
 
 
 def _run_status(st: dict) -> tuple[str, str | None]:
-    """A run of a deployment: torn down (its payload and S3 files deleted; with the date), not
-    invoked, finished (monitored to a verdict) or active (invoked, no verdict yet)."""
-    dep = st.get("deploy") or {}
-    gone = dep.get("teardown") or dep.get("deployment_teardown")
-    if gone:
-        return "torn down", gone.get("ts")
-    if not ((dep.get("steps") or {}).get("invoke") or {}).get("ok"):
-        return "not invoked", None
+    """A run: torn down (FaaSr: its payload and S3 files deleted; with the date), not invoked
+    (FaaSr) or not launched (Pegasus), finished (monitored to a verdict) or active (started, no
+    verdict yet)."""
+    if _run_target(st) == "pegasus":
+        if not (((st.get("pegasus") or {}).get("steps") or {}).get("launch") or {}).get("ok"):
+            return "not launched", None
+    else:
+        dep = st.get("deploy") or {}
+        gone = dep.get("teardown") or dep.get("deployment_teardown")
+        if gone:
+            return "torn down", gone.get("ts")
+        if not ((dep.get("steps") or {}).get("invoke") or {}).get("ok"):
+            return "not invoked", None
     mon = st.get("monitor") or {}
     if mon.get("finished") or mon.get("result") in ("success", "success_unconfirmed", "failure") \
             or st.get("stage") in ("finalize", "done"):
@@ -1681,16 +1692,103 @@ def _run_status(st: dict) -> tuple[str, str | None]:
     return "active", None
 
 
+def _run_result(st: dict) -> str:
+    """The monitor's recorded result: success, failed, timeout, or unknown (not monitored, still
+    running, or matched by time only and not accepted). Not outputs/manifest.json's: that is a copy
+    of this from when the files were saved."""
+    mon = st.get("monitor") or {}
+    if mon.get("result") == "success_unconfirmed":
+        return "success" if mon.get("accepted") else "unknown"
+    return {"success": "success", "failure": "failed", "timeout": "timeout"}.get(mon.get("result"), "unknown")
+
+
 def _first_ok(steps: dict) -> str | None:
     return min((steps[x]["ts"] for x in STEPS if steps.get(x, {}).get("ok") and steps[x].get("ts")), default=None)
 
 
+def _listed_run(st: dict) -> dict:
+    """One run as `list` shows it; `deployment`: its FaaSr deployment's name, once a deploy step ran."""
+    import runstate
+    ex, target = st.get("execution") or {}, _run_target(st)
+    status, when = _run_status(st)
+    run = {"run": ex.get("reference") or runstate.handle(st), "run_id": ex.get("run_id") or st.get("run_id"),
+           "target": target, "status": status, "result": _run_result(st), **({"torn_down": when} if when else {}),
+           "deployment": None, "repo": None, "invocation_id": None, "started": None, "made_deployment": False}
+    if target == "pegasus":
+        if status != "not launched":  # not submitted_at: that is in the host's time zone, and runs sort by this
+            run["started"] = st["pegasus"]["steps"]["launch"].get("ts")
+        return run
+    dep = st.get("deploy") or {}
+    steps = dep.get("steps") or {}
+    if dep.get("deploy_name") and any(steps.get(x, {}).get("ok") for x in STEPS):
+        inv = steps.get("invoke") or {}
+        run.update(deployment=dep["deploy_name"], repo=dep.get("repo"),
+                   made_deployment=not (dep.get("reused_from") or dep.get("deployment") == "reused"))
+        if inv.get("ok"):
+            run.update(invocation_id=dep.get("invocation_id"), started=inv.get("ts"))
+    return run
+
+
+def _add_to_deployment(row: dict, st: dict, run: dict) -> None:
+    """Add what a run's state says about its deployment to the deployment's row."""
+    dep, made = st["deploy"], run["made_deployment"]
+    if row["scheme"] == "version":
+        marker = dep.get("marker") or {}
+        if marker.get("seen") and (row["projects_seen"] or "") < marker["seen"]:
+            row["projects"], row["projects_seen"] = marker.get("projects") or [], marker["seen"]
+        first = marker.get("deployed_at") or (_first_ok(dep["steps"]) if made else None)
+        if first:
+            row["deployed"] = min(filter(None, [row["deployed"], first]))
+        gone = (dep.get("deployment_teardown") or {}).get("ts")
+        if gone:
+            row["torn_down"] = max(filter(None, [row["torn_down"], gone]))
+    elif made:
+        row.update(session=st.get("run_id"), deployed=_first_ok(dep["steps"]),
+                   torn_down=(dep.get("teardown") or {}).get("ts"))
+    else:
+        row["also_invoked_by"].append(st.get("run_id"))
+
+
+def _deployment_line(d: dict) -> str:
+    parts = [f"repo {d['repo']}", f"deployed {_when(d['deployed'])}"]
+    if d["scheme"] == "version":
+        parts.append("projects " + (f"{', '.join(d['projects']) or '—'} (as of {_when(d['projects_seen'])})"
+                                    if d["projects"] is not None else "not recorded (deployed before this was kept)"))
+    else:
+        parts.append(f"session {d['session'] or '(not in this project)'}")
+        if d["also_invoked_by"]:
+            parts.append(f"also invoked by {', '.join(d['also_invoked_by'])}")
+    if d["torn_down"]:
+        parts.append(f"**torn down** {_when(d['torn_down'])}")
+    return f"- FaaSr deployment `{d['name']}`: " + "; ".join(parts)
+
+
+def _version_md(v: dict) -> list[str]:
+    md = [f"**`{v['workflow_id']}`**" if v["workflow_id"] else "**No workflow version** (deployed before versions)", ""]
+    md += [_deployment_line(d) for d in v["deployments"]] or ["- No FaaSr deployment"]
+    several = len(v["deployments"]) > 1  # then each run says which one it is in
+    names = [d["name"] for d in v["deployments"]]
+    head = ["Run", "Target", "Status", "Result", "Started", "FaaSr invocation"] + (["Deployment"] if several else [])
+    md += ["", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for x in v["runs"]:
+        cells = [f"`{x['run']}`", x["target"],
+                 x["status"] + (f" {_when(x['torn_down'])}" if x.get("torn_down") else ""), x["result"],
+                 _when(x["started"]), f"`{x['invocation_id']}`" if x["invocation_id"] else "—"]
+        if several:
+            cells.append((f"`{x['deployment']}`" + (f" ({x['repo']})" if names.count(x["deployment"]) > 1 else ""))
+                         if x["deployment"] else "—")
+        md.append("| " + " | ".join(cells) + " |")
+    return [*md, ""]
+
+
 def list_deployments(project: str | Path) -> dict:
-    """Deployments recorded in this project's runs. One deployment per version: the version's
-    deployment (name, repo, when deployed, the projects its marker listed when a run last saw it,
-    whether `teardown --all` removed it) with its runs underneath, each with its status (active,
-    finished, not invoked, torn down) and invocation. Older date-suffixed deployments (one per
-    run): by the session that made them. Reads only this project's state; no repo or S3."""
+    """This project's workflow versions that have runs: each with its FaaSr deployments (name, repo,
+    when deployed, the projects its marker listed when a run last saw it, whether `teardown --all`
+    removed it) and every run on every target (RUN_STATUSES, result, when started, FaaSr invocation). A
+    Pegasus run has no deployment. Usually a version has one deployment, named after it; a name
+    suffix or another repo makes more, and an older date-suffixed one (one per run) also says which
+    session made it. One that names no version (deployed before versions) has its own entry, with
+    workflow_id None. Reads only this project's state; no repo or S3."""
     import ids
     import runstate
     project = Path(project).expanduser().resolve()
@@ -1698,75 +1796,43 @@ def list_deployments(project: str | Path) -> dict:
     states = [st for d in ids.session_dirs(project) for st in [_read_state(d)] if st]
     states += [st for d in ids.execution_dirs(project) if runstate.resolve_run(d) == d.resolve()
                for st in [_read_state(d)] if st]
-    rows: dict[tuple, dict] = {}
+    versions: dict[tuple, dict] = {}
+    rows: dict[tuple, dict] = {}  # (version key, repo, deploy name) -> its deployment
     for st in states:
-        dep = st.get("deploy") or {}
-        steps = dep.get("steps") or {}
-        if not dep.get("deploy_name") or not any(steps.get(x, {}).get("ok") for x in STEPS):
+        run, wid = _listed_run(st), st.get("workflow_id")
+        if not run["deployment"] and not (wid and st.get("execution")):
+            continue  # a session that opened no run
+        repo = run["repo"]
+        key = (wid,) if wid else (None, repo, run["deployment"])
+        v = versions.setdefault(key, {"workflow_id": wid, "deployments": [], "runs": []})
+        v["runs"].append(run)
+        if not run["deployment"]:
             continue
-        version = dep.get("scheme") == SCHEME
-        key = (dep.get("repo"), dep["deploy_name"])
-        row = rows.setdefault(key, {"name": dep["deploy_name"], "repo": dep.get("repo"),
-                                    "scheme": "version" if version else "legacy", "deployed": None,
-                                    "torn_down": None, "projects": None, "projects_seen": None, "runs": [],
-                                    **({} if version else {"session": None, "also_invoked_by": []})})
-        inv = steps.get("invoke") or {}
-        status, when = _run_status(st)
-        made = not (dep.get("reused_from") or dep.get("deployment") == "reused")
-        run = {"run": runstate.handle(st) if version else st.get("run_id"),
-               "run_id": (st.get("execution") or {}).get("run_id") or st.get("run_id"),
-               "status": status, **({"torn_down": when} if when else {}),
-               "invocation_id": dep.get("invocation_id") if inv.get("ok") else None,
-               "invoked": inv.get("ts") if inv.get("ok") else None, "made_deployment": made}
+        row = rows.get((key, repo, run["deployment"]))
+        if row is None:
+            version = st["deploy"].get("scheme") == SCHEME
+            row = rows[(key, repo, run["deployment"])] = {
+                "name": run["deployment"], "repo": repo, "scheme": "version" if version else "legacy",
+                "deployed": None, "torn_down": None, "projects": None, "projects_seen": None, "runs": [],
+                **({} if version else {"session": None, "also_invoked_by": []})}
+            v["deployments"].append(row)
         row["runs"].append(run)
-        if version:
-            marker = dep.get("marker") or {}
-            if marker.get("seen") and (row["projects_seen"] or "") < marker["seen"]:
-                row["projects"], row["projects_seen"] = marker.get("projects") or [], marker["seen"]
-            first = marker.get("deployed_at") or (_first_ok(steps) if made else None)
-            if first:
-                row["deployed"] = min(filter(None, [row["deployed"], first]))
-            gone = (dep.get("deployment_teardown") or {}).get("ts")
-            if gone:
-                row["torn_down"] = max(filter(None, [row["torn_down"], gone]))
-        elif made:
-            row["session"] = st.get("run_id")
-            row["deployed"] = _first_ok(steps)
-            row["torn_down"] = (dep.get("teardown") or {}).get("ts")
-        else:
-            row["also_invoked_by"].append(st.get("run_id"))
+        _add_to_deployment(row, st, run)
     for row in rows.values():
-        row["runs"].sort(key=lambda r: (r["invoked"] or "~", r["run_id"] or ""))
         # deployed again after a teardown --all: the deployment is there again
         if row["scheme"] == "version" and row["torn_down"] and any(
                 r["made_deployment"] and r["status"] != "torn down" for r in row["runs"]):
             row["torn_down"] = None
-    out = sorted(rows.values(), key=lambda r: r["deployed"] or min((x["invoked"] or "" for x in r["runs"]), default=""))
-    md = []
-    for r in out:  # one block per deployment: long names and run ids don't fit a table row
-        md += [f"**`{r['name']}`**" + (" — torn down" if r["torn_down"] else ""), f"- Repo: {r['repo']}",
-               f"- Deployed: {_when(r['deployed'])}"]
-        if r["scheme"] == "version":
-            md.append("- Projects: " + (f"{', '.join(r['projects']) or '—'} (as of {_when(r['projects_seen'])})"
-                                        if r["projects"] is not None else "not recorded (deployed before this was kept)"))
-        else:
-            md.append(f"- Session: {r['session'] or '(not in this project)'}")
-            invoked = sorted(x["invoked"] for x in r["runs"] if x["invoked"])
-            if invoked:
-                md.append(f"- Last invoked: {_when(invoked[-1])} ({len(invoked)} invocation(s))")
-            if r["also_invoked_by"]:
-                md.append(f"- Also invoked by: {', '.join(r['also_invoked_by'])}")
-        if r["torn_down"]:
-            md.append(f"- Torn down: {_when(r['torn_down'])}")
-        if r["scheme"] == "version":
-            md.append("- Runs:")
-            for x in r["runs"]:
-                st_txt = x["status"] + (f" {_when(x['torn_down'])}" if x.get("torn_down") else "")
-                inv = f" · invocation `{x['invocation_id']}`, {_when(x['invoked'])}" if x["invoked"] else ""
-                md.append(f"  - `{x['run']}` — {st_txt}{inv}")
-        md.append("")
-    return {"ok": True, "project": str(project), "deployments": out,
-            "markdown": "\n".join(md).rstrip() if out else "No deployments recorded in this project's runs."}
+        row["runs"] = sorted(r["run"] for r in row["runs"])  # the runs themselves are the version's
+    for v in versions.values():
+        v["runs"].sort(key=lambda r: (r["started"] or "~", r["run_id"] or ""))
+        v["deployments"].sort(key=lambda d: (d["deployed"] or "~", d["name"]))
+    out = sorted(versions.values(), key=lambda v: min(
+        [x for x in (*(d["deployed"] for d in v["deployments"]), *(r["started"] for r in v["runs"])) if x],
+        default="~"))
+    return {"ok": True, "project": str(project), "versions": out,
+            "markdown": "\n".join(line for v in out for line in _version_md(v)).rstrip()
+            if out else "No runs recorded in this project."}
 
 
 def _expected_repo_contents(run_p: Path, s: dict, bundle: Path) -> dict[str, str]:
@@ -2411,7 +2477,7 @@ def main(argv=None, opener=None, s3_factory=boto3_s3) -> int:
             q.add_argument("--confirmed", action="store_true",
                            help="the user said yes to this step (passed only after asking them)")
     sub.add_parser("status", help="which deploy steps are done").add_argument("--run", required=True, help=RUN_HELP)
-    q = sub.add_parser("list", help="deployments recorded in this project's runs (read-only)")
+    q = sub.add_parser("list", help="this project's versions: FaaSr deployments and every run on every target (read-only)")
     q.add_argument("--project", default=".", help="the project folder (default: the current one)")
     q = sub.add_parser("update-deployment", help="re-push the version's function and Actions files where the repo's "
                                                  "differ, after checking every main() against the version (needs "

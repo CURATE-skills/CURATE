@@ -19,11 +19,17 @@ Arguments: `$ARGUMENTS`
 ## 0. --list or --teardown (not the deploy stage)
 
 - **`--list`**: `deploy.py list`; print its `markdown` exactly and stop. It only reads this
-  project's runs (no repo or S3). Each version's deployment (repo, when deployed, the projects its
-  marker listed when a run last saw it) is listed with its runs underneath, each **active**,
-  **finished**, **not invoked** or **torn down**, with its invocation; a run's teardown leaves the
-  deployment, `--all` removes it. Older date-suffixed deployments (one per run) are listed by the
-  session that made them. Don't restate it or attribute a version's deployment to one run.
+  project's runs (no repo or S3). Each workflow version with runs is listed with its FaaSr
+  deployment (repo, when deployed, the projects its marker listed when a run last saw it, when it
+  was torn down) and a table of every run on every target: its target (`faasr` / `pegasus`), its
+  status (**active**, **finished**, **not invoked** on FaaSr, **not launched** on Pegasus, or
+  **torn down**), the monitor's recorded result (`success`, `failed`, `timeout`, or `unknown`: not
+  monitored, still running, or matched by time only and not accepted), when it started and its
+  FaaSr invocation. A Pegasus run has no deployment. A
+  run's teardown leaves the deployment, `--all` removes it. A version with several deployments (a
+  name suffix, another repo, older date-suffixed names) gets a Deployment column; a date-suffixed
+  one names the session that made it, and one from before versions is listed on its own. Don't
+  restate it or attribute a version's deployment to one run.
 - **`--teardown --run <workflow-id>/<run-id>`** (find the run as in 1; do not run `spec.py begin`) or
   **`--teardown --workflow <workflow-id> --all`**. Below, `<target>` is `--run <run>`, or
   `--workflow <workflow-id> --all`. A run's teardown deletes its payload, its S3 outputs and logs; the

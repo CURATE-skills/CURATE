@@ -148,18 +148,21 @@ def version_deployed(rid, deployment="made", **extra):
     return d
 
 
-def test_list_shows_each_deployment_once_with_its_runs(project, plain, capsys, monkeypatch):
-    make_run(project, OLD, deploy=deployed("weather-cs", "-cs"), stage="done")
-    make_run(project, A, deploy=deployed("weather-1105-0930", "-1105-0930"), stage="done")
-    reused = deployed("weather-1105-0930", "-1105-0930", reused_from=A)
-    reused["steps"]["invoke"]["ts"] = "2026-11-06T14:05:00+00:00"
-    make_run(project, B, copied_from=A, deploy=reused, stage="done")
-    make_run(project, "20261107-090000-weather", deploy=deployed(
-        "weather-1107-0900", "-1107-0900", teardown={"ts": "2026-11-08T00:00:00+00:00"}), stage="done")
-    make_run(project, C)  # never deployed: not listed
-    # one deployment per version, made by the first run; the other runs' statuses
+def pegasus_run(project, rid, launched=None, **extra):
+    """A session of weather-v1 whose run `rid` is on Pegasus, launched at `launched` (UTC) if given."""
+    steps = {"prepare": {"ok": True, "ts": "2026-11-05T09:00:00+00:00"},
+             **({"launch": {"ok": True, "ts": launched}} if launched else {})}
+    r = make_run(project, rid, rid=rid, deploy_choice="pegasus", **{
+        "pegasus": {"steps": steps, "submitted_at": "2026-11-05T01:30:00-0800"}, **extra})
+    st = json.loads((r / "state.json").read_text())
+    st["execution"]["target"] = "pegasus"
+    (r / "state.json").write_text(json.dumps(st))
+    return r
+
+
+def test_list_shows_every_run_of_a_version_on_every_target(project, plain, capsys, monkeypatch):
     marker = {"projects": ["p-1"], "deployed_at": "2026-11-05T10:01:00+00:00", "seen": "2026-11-05T10:01:00+00:00"}
-    ra, rb, rc, rd = (f"20261110-0{h}0000-{x}" for h, x in ((9, "aaaa"), (8, "bbbb"), (7, "cccc"), (6, "dddd")))
+    ra, rb, rc, rd, re_, pa, pb, pc = (f"20261110-0{h}0000-{x * 4}" for h, x in enumerate("abcdefgh", 1))
     make_run(project, ra, rid=ra, deploy=version_deployed(
         ra, teardown={"ts": "2026-11-11T00:00:00+00:00"}, marker=marker), stage="done")
     make_run(project, rb, rid=rb, deploy=version_deployed(rb, "reused", marker={
@@ -169,52 +172,135 @@ def test_list_shows_each_deployment_once_with_its_runs(project, plain, capsys, m
     rd_dep = version_deployed(rd, "reused")
     del rd_dep["steps"]["invoke"]
     make_run(project, rd, rid=rd, deploy=rd_dep, stage="deploy")
+    make_run(project, re_, rid=re_)  # FaaSr chosen, no deploy step yet: in no deployment
+    # submitted_at is 09:30 UTC in the host's zone; runs sort by CURATE's own UTC launch time
+    pegasus_run(project, pa, "2026-11-05T09:30:00+00:00", stage="done", monitor={"finished": True, "result": "failure"})
+    pegasus_run(project, pb, "2026-11-05T10:30:00+00:00", stage="monitor", monitor={"result": "timeout"})
+    pegasus_run(project, pc)
     monkeypatch.chdir(project)
     code, out = cli(capsys, "list")
+    assert code == 0 and [v["workflow_id"] for v in out["versions"]] == [V]
+    v = out["versions"][0]
+    assert {x["run"]: (x["target"], x["status"]) for x in v["runs"]} == {
+        f"{V}/{ra}": ("faasr", "torn down"), f"{V}/{rb}": ("faasr", "finished"), f"{V}/{rc}": ("faasr", "active"),
+        f"{V}/{rd}": ("faasr", "not invoked"), f"{V}/{re_}": ("faasr", "not invoked"),
+        f"{V}/{pa}": ("pegasus", "finished"), f"{V}/{pb}": ("pegasus", "active"), f"{V}/{pc}": ("pegasus", "not launched")}
+    assert set(D.RUN_STATUSES) == {x["status"] for x in v["runs"]}
+    assert [x["run_id"] for x in v["runs"]] == [pa, ra, rb, rc, pb, rd, re_, pc]  # by start; not started last
+    assert {x["run_id"]: x["result"] for x in v["runs"]} == {
+        ra: "unknown", rb: "success", rc: "unknown", rd: "unknown", re_: "unknown",
+        pa: "failed", pb: "timeout", pc: "unknown"}
+    assert all(x["deployment"] is None and x["invocation_id"] is None for x in v["runs"] if x["target"] == "pegasus")
+    # the FaaSr deployment is on the version, not on a run; a run's teardown leaves it
+    d, = v["deployments"]
+    assert (d["name"], d["repo"], d["scheme"], d["torn_down"]) == (V, "alice/faasr-actions", "version", None)
+    assert d["deployed"] == "2026-11-05T10:01:00+00:00" and d["projects"] == ["p-1", "p-2"]
+    assert d["runs"] == [f"{V}/{x}" for x in (ra, rb, rc, rd)]
+    md = out["markdown"].splitlines()
+    assert md[:6] == [
+        f"**`{V}`**", "",
+        f"- FaaSr deployment `{V}`: repo alice/faasr-actions; deployed 2026-11-05 10:01 UTC; "
+        "projects p-1, p-2 (as of 2026-11-06 00:00 UTC)", "",
+        "| Run | Target | Status | Result | Started | FaaSr invocation |", "|---|---|---|---|---|---|"]
+    assert md[6] == f"| `{V}/{pa}` | pegasus | finished | failed | 2026-11-05 09:30 UTC | — |"
+    assert md[7] == f"| `{V}/{ra}` | faasr | torn down 2026-11-11 00:00 UTC | unknown | 2026-11-05 10:03 UTC | `inv` |"
+    assert md[-1] == f"| `{V}/{pc}` | pegasus | not launched | unknown | — | — |" and len(md) == 14
+
+
+def test_list_result_of_a_run_matched_by_time_only_needs_the_users_yes():
+    for mon, want in ((None, "unknown"), ({"result": "success_unconfirmed"}, "unknown"),
+                      ({"result": "success_unconfirmed", "accepted": {"by": "user"}}, "success")):
+        assert D._run_result({"monitor": mon}) == want
+
+
+def test_list_a_version_that_only_ran_on_pegasus_has_no_deployment(project, plain, capsys):
+    rid = "20261110-090000-aaaa"
+    pegasus_run(project, rid, "2026-11-05T09:30:00+00:00", stage="monitor")
+    code, out = cli(capsys, "list", "--project", str(project))
+    v, = out["versions"]
+    assert v["workflow_id"] == V and v["deployments"] == [] and v["runs"][0]["status"] == "active"
+    assert "- No FaaSr deployment" in out["markdown"].splitlines()
+
+
+def test_list_names_each_runs_deployment_when_a_version_has_several(project, plain, capsys):
+    ra, rb, rc = (f"20261110-0{h}0000-{x * 4}" for h, x in enumerate("abc", 1))
+    make_run(project, ra, rid=ra, deploy=version_deployed(ra), stage="done")
+    make_run(project, rb, rid=rb, deploy={**version_deployed(rb), "deploy_name": f"{V}-alice"}, stage="done")
+    pegasus_run(project, rc, "2026-11-05T09:30:00+00:00", stage="done")
+    code, out = cli(capsys, "list", "--project", str(project))
+    v, = out["versions"]
+    assert [d["name"] for d in v["deployments"]] == [V, f"{V}-alice"]
+    assert {x["run_id"]: x["deployment"] for x in v["runs"]} == {ra: V, rb: f"{V}-alice", rc: None}
+    md = out["markdown"].splitlines()
+    assert "| Run | Target | Status | Result | Started | FaaSr invocation | Deployment |" in md
+    assert next(x for x in md if rb in x).endswith(f"| `{V}-alice` |")
+    assert next(x for x in md if rc in x).endswith("| — | — |")
+    # the same name in two repos: the repo tells them apart
+    rd = "20261110-040000-dddd"
+    make_run(project, rd, rid=rd, deploy={**version_deployed(rd), "repo": "bob/actions"}, stage="done")
+    code, out = cli(capsys, "list", "--project", str(project))
+    md = out["markdown"].splitlines()
+    assert len(out["versions"][0]["deployments"]) == 3
+    assert next(x for x in md if rd in x).endswith(f"| `{V}` (bob/actions) |")
+    assert next(x for x in md if f"{V}/{ra}" in x).endswith(f"| `{V}` (alice/faasr-actions) |")
+    assert next(x for x in md if rb in x).endswith(f"| `{V}-alice` |")
+
+
+def test_list_older_deployments_keep_their_session(project, plain, capsys):
+    make_run(project, A, deploy=deployed("weather-1105-0930", "-1105-0930"), stage="done")
+    reused = deployed("weather-1105-0930", "-1105-0930", reused_from=A)
+    make_run(project, B, copied_from=A, rid="20261106-140000-beef", deploy=reused, stage="done")
+    # deployed before versions: no workflow id, no execution
+    for name, rid, extra in (("weather-cs", OLD, {}), ("weather-1107-0900", "20261107-090000-weather",
+                                                       {"teardown": {"ts": "2026-11-08T00:00:00+00:00"}})):
+        r = make_run(project, rid, deploy=deployed(name, "", **extra), stage="done")
+        st = json.loads((r / "state.json").read_text())
+        for k in ("workflow_id", "version_dir", "version_hash", "execution"):
+            st.pop(k)
+        (r / "state.json").write_text(json.dumps(st))
+    code, out = cli(capsys, "list", "--project", str(project))
     assert code == 0
-    rows = {r["name"]: r for r in out["deployments"]}
-    assert set(rows) == {"weather-cs", "weather-1105-0930", "weather-1107-0900", V}
-    # legacy, date-suffixed: by the session that made it
-    a = rows["weather-1105-0930"]
-    assert a["scheme"] == "legacy" and a["session"] == A and a["also_invoked_by"] == [B]
-    assert a["deployed"] == "2026-11-05T10:00:00+00:00" and len(a["runs"]) == 2
-    assert rows["weather-1107-0900"]["torn_down"] == "2026-11-08T00:00:00+00:00"
-    # the version's deployment, not attributed to a run, with every run underneath
-    v = rows[V]
-    assert v["scheme"] == "version" and v["torn_down"] is None  # a run's teardown leaves the deployment
-    assert v["deployed"] == "2026-11-05T10:01:00+00:00" and v["projects"] == ["p-1", "p-2"]
-    status = {x["run_id"]: x["status"] for x in v["runs"]}
-    assert status == {ra: "torn down", rb: "finished", rc: "active", rd: "not invoked"}
-    assert set(D.RUN_STATUSES) == set(status.values())
-    blocks = out["markdown"].split("\n\n")
-    assert blocks[1].splitlines() == [
-        "**`weather-1105-0930`**", "- Repo: alice/faasr-actions", "- Deployed: 2026-11-05 10:00 UTC",
-        f"- Session: {A}", "- Last invoked: 2026-11-06 14:05 UTC (2 invocation(s))", f"- Also invoked by: {B}"]
-    assert blocks[2].splitlines()[0] == "**`weather-1107-0900`** — torn down"
-    assert blocks[2].splitlines()[-1] == "- Torn down: 2026-11-08 00:00 UTC" and "|" not in out["markdown"]
-    vb = next(b for b in blocks if b.startswith(f"**`{V}`**")).splitlines()
-    assert vb[:5] == [f"**`{V}`**", "- Repo: alice/faasr-actions", "- Deployed: 2026-11-05 10:01 UTC",
-                      "- Projects: p-1, p-2 (as of 2026-11-06 00:00 UTC)", "- Runs:"]
-    run_lines = {x: next(line for line in vb if x in line) for x in (ra, rb, rc, rd)}
-    assert run_lines[ra].endswith("— torn down 2026-11-11 00:00 UTC · invocation `inv`, 2026-11-05 10:03 UTC")
-    assert "— finished · invocation `inv`" in run_lines[rb] and "— active · invocation `inv`" in run_lines[rc]
-    assert run_lines[rd].endswith("— not invoked")
+    by = {v["deployments"][0]["name"]: v for v in out["versions"]}
+    assert set(by) == {"weather-1105-0930", "weather-cs", "weather-1107-0900"}  # the two without a version: apart
+    v, d = by["weather-1105-0930"], by["weather-1105-0930"]["deployments"][0]
+    assert v["workflow_id"] == V and d["scheme"] == "legacy" and len(v["runs"]) == 2
+    assert (d["session"], d["also_invoked_by"], d["deployed"]) == (A, [B], "2026-11-05T10:00:00+00:00")
+    assert f"; session {A}; also invoked by {B}" in out["markdown"]
+    gone = by["weather-1107-0900"]
+    assert gone["workflow_id"] is None and gone["runs"][0]["run"] == "20261107-090000-weather"
+    assert gone["deployments"][0]["torn_down"] == "2026-11-08T00:00:00+00:00"
+    assert "**No workflow version** (deployed before versions)" in out["markdown"]
+    assert "; **torn down** 2026-11-08 00:00 UTC" in out["markdown"]
 
 
 def test_list_after_teardown_all_and_without_a_recorded_marker(project, plain, capsys):
-    ra = "20261110-090000-aaaa"
+    ra, rb = "20261110-090000-aaaa", "20261110-100000-bbbb"
     gone = {"ts": "2026-11-12T00:00:00+00:00"}
     make_run(project, ra, rid=ra, deploy=version_deployed(ra, teardown=gone, deployment_teardown=gone), stage="done")
+    pegasus_run(project, rb, "2026-11-05T09:30:00+00:00", stage="done")  # a teardown never touches it
     code, out = cli(capsys, "list", "--project", str(project))
-    v = out["deployments"][0]
-    assert v["torn_down"] == gone["ts"] and v["projects"] is None and v["runs"][0]["status"] == "torn down"
-    assert out["markdown"].splitlines()[0] == f"**`{V}`** — torn down"
-    assert "- Projects: not recorded (deployed before this was kept)" in out["markdown"]
+    v, = out["versions"]
+    d, = v["deployments"]
+    assert d["torn_down"] == gone["ts"] and d["projects"] is None
+    assert {x["run_id"]: x["status"] for x in v["runs"]} == {ra: "torn down", rb: "finished"}
+    assert "; projects not recorded (deployed before this was kept); **torn down** 2026-11-12 00:00 UTC" \
+        in out["markdown"]
+    # deployed again: the deployment is there again
+    rc = "20261113-090000-cccc"
+    make_run(project, rc, rid=rc, deploy=version_deployed(rc), stage="monitor")
+    code, out = cli(capsys, "list", "--project", str(project))
+    assert out["versions"][0]["deployments"][0]["torn_down"] is None
 
 
-def test_list_with_no_runs(tmp_path, capsys):
-    code, out = cli(capsys, "list", "--project", str(tmp_path))
-    assert code == 0 and out["deployments"] == [] and "No deployments" in out["markdown"]
+def test_list_with_no_runs(project, plain, tmp_path, capsys):
+    code, out = cli(capsys, "list", "--project", str(tmp_path / "empty"))
+    assert code == 0 and out["versions"] == [] and out["markdown"] == "No runs recorded in this project."
+    r = make_run(project, A)  # a session that approved a version but opened no run
+    st = json.loads((r / "state.json").read_text())
+    st["execution"] = None
+    (r / "state.json").write_text(json.dumps(st))
+    code, out = cli(capsys, "list", "--project", str(project))
+    assert code == 0 and out["versions"] == []
 
 
 # ── teardown of a run deployed under its own per-run name (before one deployment per version) ──
@@ -356,8 +442,8 @@ def test_docs_describe_version_names_list_and_teardown_and_no_cs_default():
     plugin = Path(__file__).resolve().parents[1]
     readme = " ".join((plugin / "README.md").read_text().split())
     assert "A workflow version is deployed once, named after its workflow id (`<workflow-id>`)" in readme
-    assert "`/curate-skills:curate-deploy --list` shows this project's deployments, each version's with its runs " \
-           "underneath (active, finished, not invoked or torn down)" in readme
+    assert "`/curate-skills:curate-deploy --list` shows each workflow version with runs in this project" in readme
+    assert all(x in readme for x in D.RUN_STATUSES)
     assert "`--teardown --run <workflow-id>/<run-id>` deletes that run's payload, outputs and logs" in readme
     assert "MMDD" not in readme
     for f in ("README.md", ".env.template", "skills/curate-deploy/SKILL.md", "references/stages/deploy.md",
@@ -545,7 +631,8 @@ def test_all_deletes_everything_listed_but_never_the_local_run_folders(project, 
         dep = json.loads((r / "state.json").read_text())["deploy"]
         assert dep["deployment_teardown"]["repo_files"] == 7 and dep["teardown"]
     code, out = cli(capsys, "list", "--project", str(project))
-    assert {r["name"]: r for r in out["deployments"]}[V]["torn_down"]
+    v, = out["versions"]
+    assert v["workflow_id"] == V and v["deployments"][0]["torn_down"]
 
 
 def test_all_refuses_while_a_run_of_the_version_is_in_flight(project, plain, capsys, monkeypatch):
