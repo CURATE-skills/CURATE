@@ -339,9 +339,13 @@ In the folder you started in (the project):
   `.gitignore`. Session and run IDs look like `20261118-012903-a3f9`.
 - `.curate/project-id`: a random id; a FaaSr deployment's marker records which projects use it
   by this id (never by a folder path). `.curate/mga_guard.log`: writes the guard denied.
-- Projects made before this layout keep versions in `.curate/workflows/` and sessions in
-  `.curate/runs/`. Both are still read, and nothing is moved: a version there gets its new runs in
-  its own `runs/`, and a session there keeps its old run files (`deploy/`, `pegasus/`).
+- Projects made before this layout keep their versions and runs in `.curate/workflows/` and their
+  sessions in `.curate/runs/`. CURATE keeps using what is there: a version there stays there, and
+  its new runs (with their `outputs/`) go in its own `runs/`; a session there keeps its old run
+  files (`deploy/`, `pegasus/`). New versions, even of the same workflow, are published in
+  `workflows/`, so such a project can have both. There is no command to move the old ones yet;
+  don't move them by hand, since saved states record their full paths. If git ignores `.curate/`,
+  as above, it ignores those versions and their outputs too.
 - The FaaSr bundle (`workflow.json`, `functions/`, `external_inputs.json`, `outputs.json`) is the
   run's `bundle/`; only secret **names** are written. The Pegasus bundle there is the workflow
   folder: Pegasus's `workflow.yml` (no host paths), `functions/`, `inputs/`; the host's catalogs

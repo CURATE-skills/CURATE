@@ -10,7 +10,8 @@ command below takes it as `--run <run>` (spec.py too: it acts on the session the
 
 Precondition: `spec.py begin --run <run> --stage deploy` returned `ok` (Gate 4 was approved with
 **Approve & deploy to FaaSr (cloud)**, and the bundle was built then from the published version,
-into `<project>/.curate/workflows/<workflow-id>/runs/<run-id>/bundle/` with its `manifest.json`;
+into `<project>/workflows/<workflow-id>/runs/<run-id>/bundle/` (under `.curate/workflows/` for a
+version published there before the current layout) with its `manifest.json`;
 every step checks that the bundle comes from the approved version and has not changed since. A run
 approved before workflow versions is refused, with what to do: start a new run from it at emit).
 

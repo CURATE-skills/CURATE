@@ -28,9 +28,11 @@ IDs: `YYYYMMDD-HHMMSS-<4 hex>` for both (older sessions: `YYYYMMDD-HHMMSS-<words
     project-id                     a random id a FaaSr deployment's marker records (never a path)
 ```
 
-Projects made before this layout keep versions in `.curate/workflows/` and sessions in
-`.curate/runs/`; both are still read (a version there gets its new runs in its own `runs/`), and
-nothing is moved.
+Projects made before this layout keep versions and their runs in `.curate/workflows/` and sessions
+in `.curate/runs/`. Both are still used: a version there stays there and gets its new runs in its
+own `runs/` (`ids.version_dir`, `ids.execution_dir`). New versions, even of the same workflow, are
+published in `workflows/`. There is no move command yet, and moving a folder by hand breaks the
+full paths that states record (`version_dir`, `execution.dir`, a run's `session.dir`).
 
 **A session and its run.** When Gate 4 (or "Start this run?") opens a run, the run gets its own
 `state.json` (`kind: "execution"`, `session: {session_id, dir}`); the execution records `deploy`,

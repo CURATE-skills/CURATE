@@ -211,8 +211,9 @@ Paths are relative to the project folder. A **session** is a /curate session (sk
 **run** is one execution of a version, with its own `state.json`. Session and run IDs are
 `YYYYMMDD-HHMMSS-<4 hex>`; a run's full reference is `<workflow-id>/<run-id>`. CURATE publishes
 only into a `workflows/` folder carrying its marker, and refuses an existing folder without one.
-Projects made before this layout keep `.curate/workflows/` and `.curate/runs/` (sessions); both
-are still read, and nothing is moved.
+Projects made before this layout keep versions and their runs in `.curate/workflows/`, and
+sessions in `.curate/runs/`. CURATE keeps using both: a version there gets its new runs there. New
+versions are published in `workflows/`. There is no move command yet.
 
 `workflows/.gitignore` keeps every version and, of each run, `outputs/` and `monitor-report.md`;
 the rest of a run (bundle, work folders, logs, deploy copies, state) is ignored. It is written

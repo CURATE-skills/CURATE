@@ -52,7 +52,7 @@ step 3.
    - Approve, no deploy → `spec.py approve --session <session> --gate 4 --deploy no` (straight to
      finalize, as before).
    - **Approving publishes the draft** as the workflow's next version, `<name>-v<N>`, in
-     `<project>/.curate/workflows/<name>-v<N>/` (read-only; never edited). Two answers can come
+     `<project>/workflows/<name>-v<N>/` (read-only; never edited). Two answers can come
      back instead, with nothing published; ask, then repeat the same `approve` with the answer:
      - the `error` says the workflow is **identical to an existing version** → AskUserQuestion,
        header "Duplicate": **Keep both (a new version)** → add `--on-duplicate keep`; **Use
