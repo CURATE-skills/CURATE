@@ -42,6 +42,25 @@ execution files in `<session>/deploy/` and `<session>/pegasus/`). A run started 
 `reference`, `spec` (from the version's `approved.json`), `spec_from`, `from_run`, and a history that starts with
 a Gate 4 `copied` record; it ends at Gate 5 with nothing to save.
 
+## outputs/manifest.json
+
+What is in a run's `outputs/`, in one schema for both targets: FaaSr's `download-outputs`, a FaaSr
+teardown that downloads first (there or in another folder) and Pegasus's collect all write it
+(`scripts/outputs_dir.py`). It is not the run's own `manifest.json`, which records what its
+`bundle/` was built from. Pegasus's `run-report.json` is separate.
+
+| Field | Meaning |
+|---|---|
+| `run`, `target` | the run id (null for a whole deployment's teardown: several runs) and `faasr` / `pegasus` |
+| `result` | the monitor's result when it was written: `success`, `failure`, ...; FaaSr also `success_unconfirmed`, `pending`, `timeout`; null if not monitored |
+| `written_at`, `copies` | when this copy was made, and every copy so far |
+| `files` | per file: `path` (relative to `outputs/`), `deliver_as` (null unless it is a deliverable), `kind` (`deliverable`; `all`: a copy under `_all/`; `file`: under its S3 name), `size` (bytes), `sha256`, `status` (`added` / `kept`), `target_details` |
+| `skipped` | what was not saved: `path` (where it would be in `outputs/`) and `reason`; FaaSr also `key` |
+| `target_details` | FaaSr: `invocation_id`, `bucket`, and `contents` (download-outputs) or `by` (`teardown`); per file `key` (in S3), `action` (null from a teardown), `last_modified`, `saved_as`. Pegasus: `pegasus_run_dir`; per file nothing |
+
+A manifest written before this schema has FaaSr's `invocation_id` at the top level; it is still
+read, and the next copy rewrites the file in this schema.
+
 ## state.json (schema_version 2; v1 runs are refused)
 
 | Field | Meaning |

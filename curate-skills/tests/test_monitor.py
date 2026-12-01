@@ -434,11 +434,13 @@ def test_download_outputs_copies_files_with_a_manifest_and_leaves_the_run_alone(
     dest = tmp_path / "backup" / "r1-outputs"
     code = M.main(["download-outputs", "--run", str(run), "--to", str(dest)], s3_factory=world.reader)
     out = json.loads(capsys.readouterr().out)
-    assert code == 0 and [f["key"] for f in out["files"]] == OUTPUTS
-    fig = next(f for f in out["files"] if f["key"] == "wx-cs/fig.png")
-    assert fig["size"] == 9 and fig["last_modified"] == "2026-11-02T01:41:00+00:00" and len(fig["sha256"]) == 64
+    assert code == 0 and [f["target_details"]["key"] for f in out["files"]] == OUTPUTS
+    fig = next(f for f in out["files"] if f["path"] == "wx-cs/fig.png")
+    assert fig["size"] == 9 and len(fig["sha256"]) == 64 and fig["kind"] == "file" and fig["deliver_as"] is None
+    assert fig["target_details"]["last_modified"] == "2026-11-02T01:41:00+00:00"
+    assert fig["target_details"]["saved_as"] == str(dest / "wx-cs" / "fig.png")
     assert (dest / "wx-cs" / "fig.png").read_bytes() == b"png-bytes"
-    assert json.loads((dest / "manifest.json").read_text())["invocation_id"] == INV
+    assert json.loads((dest / "manifest.json").read_text())["target_details"]["invocation_id"] == INV
     assert {p: p.read_bytes() for p in run.rglob("*") if p.is_file()} == before
     assert {c[0] for c in world.s3_calls} <= {"head", "get"}  # read-only
 
@@ -470,7 +472,7 @@ def test_download_outputs_goes_to_the_runs_own_outputs_by_default(run, env, caps
     code, out = _download(capsys, world, "--run", str(run))
     dest = run / "outputs"  # a session made before runs had their own folder: its own outputs/
     assert code == 0 and out["to"] == str(dest) and (dest / "wx-cs" / "fig.png").read_bytes() == b"data"
-    assert json.loads((dest / "manifest.json").read_text())["invocation_id"] == INV
+    assert json.loads((dest / "manifest.json").read_text())["target_details"]["invocation_id"] == INV
 
 
 def test_a_partial_download_then_a_full_one_fills_in_the_rest(run, env, capsys):
@@ -478,11 +480,11 @@ def test_a_partial_download_then_a_full_one_fills_in_the_rest(run, env, capsys):
     del world.s3["wx-cs/fig.png"]  # not written yet
     code, out = _download(capsys, world, "--run", str(run))
     dest = run / "outputs"
-    assert code == 1 and out["skipped"] == [{"key": "wx-cs/fig.png", "reason": "missing"}]
+    assert code == 1 and out["skipped"] == [{"path": "wx-cs/fig.png", "key": "wx-cs/fig.png", "reason": "missing"}]
     first = (dest / "wx-cs" / "station.csv").stat().st_mtime_ns
     world.s3["wx-cs/fig.png"] = ("png", AFTER)
     code, out = _download(capsys, world, "--run", str(run))
-    assert code == 0 and out["skipped"] == [] and [f["key"] for f in out["files"]] == OUTPUTS
+    assert code == 0 and out["skipped"] == [] and [f["target_details"]["key"] for f in out["files"]] == OUTPUTS
     assert (dest / "wx-cs" / "fig.png").read_bytes() == b"png"
     assert (dest / "wx-cs" / "station.csv").stat().st_mtime_ns == first  # kept, not rewritten
     m = json.loads((dest / "manifest.json").read_text())
@@ -498,12 +500,29 @@ def test_the_runs_outputs_are_never_overwritten(run, env, capsys):
     assert code == 1 and out["skipped"][0]["key"] == "wx-cs/cmp_1.csv" and "not overwritten" in out["skipped"][0]["reason"]
     assert (dest / "wx-cs" / "cmp_1.csv").read_text() == "edited by hand"
     m = json.loads((dest / "manifest.json").read_text())
-    (dest / "manifest.json").write_text(json.dumps({**m, "invocation_id": "another"}))
+    other = {**m, "target_details": {**m["target_details"], "invocation_id": "another"}}
+    (dest / "manifest.json").write_text(json.dumps(other))
     code, out = _download(capsys, world, "--run", str(run))
     assert code == 2 and "invocation another" in out["error"]
     (dest / "manifest.json").unlink()
     code, out = _download(capsys, world, "--run", str(run))
     assert code == 2 and "has no manifest.json" in out["error"]
+
+
+def test_a_manifest_from_before_the_one_schema_still_names_its_invocation(run, env, capsys):
+    world = World().finish_all()
+    _download(capsys, world, "--run", str(run))
+    mf = run / "outputs" / "manifest.json"
+    old = {"run": "r", "target": "faasr", "invocation_id": "another", "bucket": "b", "downloaded_at": AFTER,
+           "files": [], "skipped": [], "copies": [AFTER]}
+    mf.write_text(json.dumps(old))
+    code, out = _download(capsys, world, "--run", str(run))
+    assert code == 2 and "invocation another" in out["error"]
+    mf.write_text(json.dumps({**old, "invocation_id": INV}))
+    code, out = _download(capsys, world, "--run", str(run))
+    m = json.loads(mf.read_text())  # filled in, and rewritten in the new schema
+    assert code == 0 and m["copies"] == [AFTER, m["written_at"]] and "invocation_id" not in m
+    assert m["target_details"]["invocation_id"] == INV
 
 
 @pytest.mark.parametrize("config,expected", [
@@ -732,7 +751,7 @@ def test_faasr_and_pegasus_give_the_same_outputs_tree_for_mapreduce(deployed, en
     (run_dir / "deploy").mkdir(parents=True, exist_ok=True)
     (run_dir / "deploy" / "workflow.json").write_text(json.dumps(wf))
     runstate.update(run_dir, lambda x: x.update(deploy={"scheme": "version", "deploy_name": wf["WorkflowName"],
-                                                         "invocation_id": INV}))
+                                                         "invocation_id": INV}, monitor={"result": "success"}))
     keys = [o["key"] for o in M.run_outputs(run_dir, runstate.load(run_dir), wf)]
     assert len(keys) == 17
     world = World()
@@ -740,6 +759,7 @@ def test_faasr_and_pegasus_give_the_same_outputs_tree_for_mapreduce(deployed, en
     code, out = _download(capsys, world, "--run", ref)
     assert code == 0, out
     faasr = _tree(run_dir / "outputs")
+    faasr_m = json.loads((run_dir / "outputs" / "manifest.json").read_text())
     # Pegasus: its deliver/ holds the same files at their deliver_as paths (what collect copies)
     built = CP.build(validate(vdir / "workflow.yml", vdir / "inputs.yml")[0], "mr")
     deliver = tmp_path / "deliver"
@@ -752,6 +772,33 @@ def test_faasr_and_pegasus_give_the_same_outputs_tree_for_mapreduce(deployed, en
     pegasus = _tree(Path(folder))
     assert faasr == pegasus and len(faasr) == 5
     assert sorted(faasr) == [f"results/word_count_{i}.json" for i in range(1, 6)]
+    # one manifest schema: the same fields, and the same values but for the run, the times and target_details
+    peg_m = json.loads((Path(folder) / "manifest.json").read_text())
+    assert list(faasr_m) == list(peg_m) == ["run", "target", "result", "written_at", "files", "skipped", "copies",
+                                            "target_details"]
+    assert (faasr_m["target"], peg_m["target"]) == ("faasr", "pegasus")
+    assert faasr_m["result"] == peg_m["result"] == "success"
+
+    def common(m):
+        return sorted(({k: v for k, v in f.items() if k != "target_details"} for f in m["files"]),
+                      key=lambda f: f["path"])
+    assert common(faasr_m) == common(peg_m)
+    assert all(list(f) == ["path", "deliver_as", "kind", "size", "sha256", "status", "target_details"]
+               and f["deliver_as"] == f["path"] and f["kind"] == "deliverable"
+               for m in (faasr_m, peg_m) for f in m["files"])
+    assert set(faasr_m["target_details"]) == {"invocation_id", "bucket", "contents"}
+    assert set(faasr_m["files"][0]["target_details"]) == {"key", "action", "last_modified", "saved_as"}
+    assert peg_m["target_details"] == {"pegasus_run_dir": None} and peg_m["files"][0]["target_details"] == {}
+    # a file edited by hand is skipped under the same path on both targets (FaaSr adds its S3 key)
+    mine = "results/word_count_1.json"
+    for d in (run_dir / "outputs", Path(folder)):
+        (d / mine).write_text("edited by hand")
+    code, out = _download(capsys, world, "--run", ref)
+    _, skipped = PM.output_folder(peg_run, {"run_id": "p1"}, str(deliver), None, "success", "")
+    assert code == 1 and [list(x) for x in out["skipped"]] == [["path", "key", "reason"]]
+    assert [x["path"] for x in out["skipped"]] == [x["path"] for x in skipped] == [mine]
+    assert out["skipped"][0]["key"] in keys
+    (run_dir / "outputs" / mine).write_bytes(faasr[mine])
     # --all adds every object under _all/ and leaves the deliverables as they were
     code, out = _download(capsys, world, "--run", ref, "--all")
     assert code == 0 and {f["status"] for f in out["files"] if f["kind"] == "deliverable"} == {"kept"}

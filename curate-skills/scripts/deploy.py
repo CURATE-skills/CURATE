@@ -2003,8 +2003,9 @@ def _download(wf: dict, objects: list[dict], dest: Path, s3_factory, run_p: Path
     S3 folder), dest is the run's outputs/ and is filled in (outputs_dir: same bytes kept, missing
     added, a hand-edited file never overwritten), as `monitor.py download-outputs --all` fills it:
     every object under _all/, and each deliverable (`deliver`: key -> deliver_as) at its
-    deliver_as path too; the manifest keeps the run's identity (`ident`). Otherwise dest must be an
-    empty folder outside the run, and objects keep their S3 keys."""
+    deliver_as path too. Otherwise dest must be an empty folder outside the run, and objects keep
+    their S3 keys. `ident`: the manifest's run, result and invocation_id (none for a whole
+    deployment's teardown, which covers several runs)."""
     import outputs_dir as O
     dest = dest.expanduser().resolve()
     earlier = {}
@@ -2020,27 +2021,34 @@ def _download(wf: dict, objects: list[dict], dest: Path, s3_factory, run_p: Path
     for o in objects:
         if o["bucket"] not in clients:
             clients[o["bucket"]] = _s3_client(wf, o["bucket"], s3_factory)
-        data = clients[o["bucket"]].get_object(Bucket=o["bucket"], Key=o["key"])["Body"].read()
-        leaked = leakcheck.find_leaks(data.decode("utf-8", "ignore"))
-        if leaked:
-            skipped.append({"key": o["key"], "reason": f"contains secret values ({', '.join(leaked)})"})
-            continue
+        got = clients[o["bucket"]].get_object(Bucket=o["bucket"], Key=o["key"])
+        data, lm = got["Body"].read(), got.get("LastModified")
         rel = o["key"][len(strip):] if strip and o["key"].startswith(strip) else o["key"]
         places = [(f"_all/{rel}", "all")] if strip else [(rel, "file")]
         if strip and (deliver or {}).get(o["key"]):
             places.append((deliver[o["key"]], "deliverable"))
+        leaked = leakcheck.find_leaks(data.decode("utf-8", "ignore"))
+        if leaked:  # one entry per object: a deliverable's is its deliver_as path
+            skipped.append({"path": places[-1][0], "key": o["key"],
+                            "reason": f"contains secret values ({', '.join(leaked)})"})
+            continue
         for where, kind in places:
-            if O.place(dest, where, data) == "differs":
-                skipped.append({"key": o["key"], "reason": f"{dest / where} differs from S3; not overwritten"})
+            status = O.place(dest, where, data)
+            if status == "differs":
+                skipped.append({"path": where, "key": o["key"],
+                                "reason": f"{dest / where} differs from S3; not overwritten"})
                 continue
-            files.append({"key": o["key"], "kind": kind, "bytes": len(data), "sha256": O.sha256(data),
-                          "saved_as": str(dest / where)})
-    now = _now_iso()
-    keep = {k: v for k, v in {**earlier, **(ident or {})}.items() if k in ("run", "target", "invocation_id", "bucket")}
-    path = O.write_manifest(dest, {**keep, "downloaded_at": now, "by": "teardown", "files": files,
-                                   "skipped": skipped, "copies": [*(earlier.get("copies") or []), now]})
-    return {"to": str(dest), "files": len({f["key"] for f in files} - {x["key"] for x in skipped}),
-            "skipped": skipped, "manifest": str(path)}
+            files.append(O.file_entry(where, kind, data, status, {
+                "key": o["key"], "action": None,  # teardown lists the bucket, not the workflow's actions
+                "last_modified": lm.isoformat() if hasattr(lm, "isoformat") else lm, "saved_as": str(dest / where)}))
+    ident = ident or {}
+    O.write_manifest(dest, run=ident.get("run"), target="faasr", result=ident.get("result"), files=files,
+                     skipped=skipped, earlier=earlier, written_at=_now_iso(),
+                     details={"invocation_id": ident.get("invocation_id"),
+                              "bucket": next(iter(clients)) if len(clients) == 1 else None, "by": "teardown"})
+    return {"to": str(dest),
+            "files": len({f["target_details"]["key"] for f in files} - {x["key"] for x in skipped}),
+            "skipped": skipped, "manifest": str(dest / O.MANIFEST)}
 
 
 def teardown(run: str, gh: GitHub | None, token: str | None, s3_factory=boto3_s3, confirmed: bool = False,
@@ -2074,14 +2082,14 @@ def teardown(run: str, gh: GitHub | None, token: str | None, s3_factory=boto3_s3
         strip = f"{plan['deploy_name']}/{run_id_of(s)}/" if own else ""
         try:
             rwf = _run_workflow(run_p, bundle)
-            deliver, ident = None, None
+            deliver = None
+            ident = {"run": s.get("run_id"), "result": (s.get("monitor") or {}).get("result"),
+                     "invocation_id": (s.get("deploy") or {}).get("invocation_id")}
             if own:
                 import monitor
                 deliver = {d["key"]: d["deliver_as"] for d in monitor.built_deliverables(run_p, s, rwf) or []
                            if d["deliver_as"] not in monitor.RESERVED
                            and d["deliver_as"].split("/", 1)[0] != monitor.ALL_DIR}
-                ident = {"run": s.get("run_id"), "target": "faasr",
-                         "invocation_id": (s.get("deploy") or {}).get("invocation_id")}
             saved = _download(rwf, out_objs, dest, s3_factory, run_p, strip, deliver, ident)
         except Exception as e:  # noqa: BLE001
             err = str(e) if isinstance(e, StepError) else _s3_error(e)

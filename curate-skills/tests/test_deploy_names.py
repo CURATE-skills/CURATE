@@ -502,8 +502,9 @@ def test_a_runs_teardown_can_save_its_outputs_into_its_own_outputs_folder(projec
     assert not (b / "outputs" / "station.csv").exists()
     assert out["downloaded"]["to"] == str((b / "outputs").resolve())
     m = json.loads((b / "outputs" / "manifest.json").read_text())
-    assert m["invocation_id"] == json.loads((b / "state.json").read_text())["deploy"]["invocation_id"]
-    assert m["target"] == "faasr" and m["by"] == "teardown"
+    assert m["target_details"]["invocation_id"] == \
+        json.loads((b / "state.json").read_text())["deploy"]["invocation_id"]
+    assert m["target"] == "faasr" and m["target_details"]["by"] == "teardown"
 
 
 def test_all_lists_the_deployment_and_every_runs_files_and_deletes_nothing_without_yes(project, plain, capsys,
@@ -724,11 +725,29 @@ def test_teardown_download_into_the_runs_outputs_places_deliverables_like_downlo
     objs = [{"bucket": "b", "key": k} for k in sorted(s3.keys)]
     got = D._download({}, objs, dest, None, None, f"{V}/{RB}/",
                       {f"{V}/{RB}/reduce__output1__1__wc_1.json": "results/wc_1.json"},
-                      {"run": RB, "target": "faasr", "invocation_id": "inv"})
+                      {"run": RB, "result": "success", "invocation_id": "inv"})
     assert got["files"] == 2 and got["skipped"] == []
     assert sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()) == [
         "_all/map__output1__1__m_1.json", "_all/reduce__output1__1__wc_1.json", "manifest.json", "results/wc_1.json"]
-    assert json.loads((dest / "manifest.json").read_text())["invocation_id"] == "inv"
+    m = json.loads((dest / "manifest.json").read_text())
+    assert list(m) == ["run", "target", "result", "written_at", "files", "skipped", "copies", "target_details"]
+    assert (m["run"], m["target"], m["result"]) == (RB, "faasr", "success")
+    assert m["target_details"] == {"invocation_id": "inv", "bucket": "b", "by": "teardown"}
+    assert [(f["path"], f["kind"], f["deliver_as"]) for f in m["files"]] == [
+        ("_all/map__output1__1__m_1.json", "all", None), ("_all/reduce__output1__1__wc_1.json", "all", None),
+        ("results/wc_1.json", "deliverable", "results/wc_1.json")]
+    assert all(list(f) == ["path", "deliver_as", "kind", "size", "sha256", "status", "target_details"]
+               for f in m["files"])
+    (dest / "results" / "wc_1.json").write_text("edited by hand")
+    got = D._download({}, objs, dest, None, None, f"{V}/{RB}/",
+                      {f"{V}/{RB}/reduce__output1__1__wc_1.json": "results/wc_1.json"})
+    assert [(x["path"], x["key"]) for x in got["skipped"]] == [
+        ("results/wc_1.json", f"{V}/{RB}/reduce__output1__1__wc_1.json")]
+    # a whole deployment's teardown covers several runs: the same schema, with no run or invocation
+    D._download({}, objs, tmp_path / "whole", None)
+    m = json.loads((tmp_path / "whole" / "manifest.json").read_text())
+    assert (m["run"], m["target"], m["result"], m["target_details"]["invocation_id"]) == (None, "faasr", None, None)
+    assert [(f["path"], f["kind"]) for f in m["files"]] == [(o["key"], "file") for o in objs]
 
 
 def test_the_teardown_question_names_what_it_removes(project, plain, capsys, monkeypatch):

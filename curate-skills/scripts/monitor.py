@@ -737,8 +737,8 @@ def download_outputs(run: str, to: str | None = None, s3_factory=None, all_files
     if dest == own:
         if (dest / O.MANIFEST).is_file():
             earlier = O.read_manifest(dest)
-            if earlier.get("invocation_id") != s["deploy"]["invocation_id"]:
-                raise InputError(f"{dest} holds the outputs of invocation {earlier.get('invocation_id')}, not this "
+            if O.invocation_id(earlier) != s["deploy"]["invocation_id"]:
+                raise InputError(f"{dest} holds the outputs of invocation {O.invocation_id(earlier)}, not this "
                                  f"run's {s['deploy']['invocation_id']}; nothing is overwritten (use --to <folder>)")
         elif dest.exists() and any(dest.iterdir()):
             raise InputError(f"{dest} is not empty and has no manifest.json; nothing is overwritten (use --to <folder>)")
@@ -770,38 +770,37 @@ def download_outputs(run: str, to: str | None = None, s3_factory=None, all_files
     for o, rel, kind in wanted:
         target = dest / rel
         if kind == "deliverable" and (rel in RESERVED or rel.split("/", 1)[0] == ALL_DIR):
-            skipped.append({"key": o["key"], "reason": f"deliver_as {rel!r} is a name CURATE uses in outputs/; "
-                                                       "not saved"})
+            skipped.append({"path": rel, "key": o["key"],
+                            "reason": f"deliver_as {rel!r} is a name CURATE uses in outputs/; not saved"})
             continue
         if o["key"] not in fetched:
             h = s3.head(o["key"])
             fetched[o["key"]] = (h, s3.get_bytes(o["key"]) if h is not None else None)
         h, data = fetched[o["key"]]
         if h is None:
-            skipped.append({"key": o["key"], "reason": "missing"})
+            skipped.append({"path": rel, "key": o["key"], "reason": "missing"})
             continue
         leaked = leakcheck.find_leaks(data.decode("utf-8", "ignore"))
         if leaked:
-            skipped.append({"key": o["key"], "reason": f"contains secret values ({', '.join(leaked)}); not saved"})
+            skipped.append({"path": rel, "key": o["key"],
+                            "reason": f"contains secret values ({', '.join(leaked)}); not saved"})
             continue
         status = O.place(dest, rel, data)
         if status == "differs":
-            skipped.append({"key": o["key"], "reason": f"{target} differs from S3; not overwritten"})
+            skipped.append({"path": rel, "key": o["key"], "reason": f"{target} differs from S3; not overwritten"})
             continue
-        files.append({"key": o["key"], "action": o["action"], "kind": kind,
-                      **({"deliver_as": rel} if kind == "deliverable" else {}),
-                      "size": h.get("size"), "bytes": len(data), "last_modified": h.get("last_modified"),
-                      "sha256": O.sha256(data), "saved_as": str(target), "status": status})
+        files.append(O.file_entry(rel, kind, data, status, {
+            "key": o["key"], "action": o["action"], "last_modified": h.get("last_modified"),
+            "saved_as": str(target)}))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    manifest = {"run": s["run_id"], "target": "faasr", "invocation_id": s["deploy"]["invocation_id"],
-                "bucket": s3.bucket, "downloaded_at": now,
-                "contents": ("every object under its S3 name (this run's bundle lists no deliverables)"
-                             if deliverables is None else
-                             "the deliverables at their deliver_as paths" + (", and every object under _all/"
-                                                                              if all_files else "")),
-                "files": files, "skipped": skipped, "copies": [*(earlier.get("copies") or []), now]}
-    path = O.write_manifest(dest, manifest)
-    return {"ok": not skipped, **manifest, "manifest": str(path), "to": str(dest)}
+    contents = ("every object under its S3 name (this run's bundle lists no deliverables)" if deliverables is None
+                else "the deliverables at their deliver_as paths" + (", and every object under _all/"
+                                                                     if all_files else ""))
+    manifest = O.write_manifest(
+        dest, run=s["run_id"], target="faasr", result=(s.get("monitor") or {}).get("result"), files=files,
+        skipped=skipped, earlier=earlier, written_at=now,
+        details={"invocation_id": s["deploy"]["invocation_id"], "bucket": s3.bucket, "contents": contents})
+    return {"ok": not skipped, **manifest, "manifest": str(dest / O.MANIFEST), "to": str(dest)}
 
 
 def status(run: str) -> dict:

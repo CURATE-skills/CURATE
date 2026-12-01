@@ -214,7 +214,7 @@ def output_folder(run_p: Path, s: dict, deliver: str, report_file: str, result: 
         if status == "differs":
             skipped.append({"path": rel, "reason": f"{dest / rel} differs from this copy; not overwritten"})
             continue
-        files.append({"path": rel, "bytes": len(data), "sha256": O.sha256(data), "status": status})
+        files.append(O.file_entry(rel, "deliverable", data, status))  # deliver/ holds only deliverables
     dest.mkdir(parents=True, exist_ok=True)
     if report_file and Path(report_file).is_file():
         shutil.copy2(report_file, dest / "run-report.json")
@@ -226,10 +226,9 @@ def output_folder(run_p: Path, s: dict, deliver: str, report_file: str, result: 
             f"Details: {local_dir(run_p, s) / 'monitor-report.md'}\n")
     elif marker.is_file():
         marker.unlink()
-    O.write_manifest(dest, {
-        "run": s["run_id"], "target": "pegasus", "pegasus_run_dir": (s.get("pegasus") or {}).get("run_dir"),
-        "result": result, "files": files, "skipped": skipped,
-        "copies": [*(earlier.get("copies") or []), _now()]})
+    O.write_manifest(dest, run=s["run_id"], target="pegasus", result=result, files=files, skipped=skipped,
+                     earlier=earlier, written_at=_now(),
+                     details={"pegasus_run_dir": (s.get("pegasus") or {}).get("run_dir")})
     return str(dest), skipped
 
 

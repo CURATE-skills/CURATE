@@ -60,7 +60,8 @@ A Pegasus run started before phase 8 (an `ir.yaml` folder) can no longer be moni
 deliverables into the run's `outputs/` (its results folder; `--to <folder>` for an empty folder
 elsewhere) at their `curate:deliver_as` paths, the same tree Pegasus delivers (e.g.
 `results/word_count_1.json`), with a `manifest.json`; it takes them from the bundle's
-`outputs.json`. `--all` also copies every intermediate object into `outputs/_all/`; offer it only
+`outputs.json`. `outputs/manifest.json` has one schema on both targets (state-contract.md).
+`--all` also copies every intermediate object into `outputs/_all/`; offer it only
 when the user asks for the intermediate files. Run it again after a
 partial download: it fetches what is missing, keeps what is there, and never overwrites a file.
 

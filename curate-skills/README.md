@@ -321,8 +321,10 @@ In the folder you started in (the project):
     GitHub, in S3 or on a Pegasus host), `logs/`, `monitor-report.md`, Pegasus's `work/` and
     `result/`, and **`outputs/`, the run's results folder**: Pegasus copies the delivered files
     there when the workflow finishes; for FaaSr, `monitor.py download-outputs --run <run>` copies
-    the same files from S3 to the same paths (with `manifest.json`; a later download fills in what
-    was missing and never overwrites). `--all` also copies every intermediate file into
+    the same files from S3 to the same paths (a later download fills in what was missing and never
+    overwrites). Either way `outputs/manifest.json` records the run, target and result, and each
+    file's path, size and sha256, in the same form; what only one target has is under
+    `target_details`. `--all` also copies every intermediate file into
     `outputs/_all/`, which `workflows/.gitignore` ignores.
   - `workflows/.gitignore`, written the first time CURATE publishes: it keeps every version and,
     of each run, `outputs/` (but not `outputs/_all/`) and `monitor-report.md`, and ignores the rest of each run (bundle,
