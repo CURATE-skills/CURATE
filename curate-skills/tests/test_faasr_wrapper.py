@@ -223,7 +223,7 @@ def test_folder_input_downloads_only_its_prefix(tmp_path):
 
 def test_conditional_return_passes_through_and_secret_from_env(tmp_path, monkeypatch):
     code = ("import os\n\ndef main(inputs, outputs, params):\n"
-            "    print()\n    print('   ')\n    print('token', os.environ['API_KEY'][:2])\n"
+            "    print()\n    print('   ')\n    print('token', os.environ['API_KEY'][:2], flush=True)\n"
             "    return False\n")
     monkeypatch.setenv("API_KEY", "xy-secret")
     fn = find_function(wrapper(tmp_path, "check", code), "check")
