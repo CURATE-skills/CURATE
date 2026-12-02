@@ -84,13 +84,15 @@ def test_quick_start_is_short_and_the_readme_has_no_cost_or_time_figures():
     blocks = re.findall(r"```text\n(.*?)\n```", quick, re.S)
     assert len(blocks) == 2 and quick.count("```") == 4  # your sketch, the weather sketch; nothing else
     assert blocks[0] == "/curate-skills:curate <your sketch>"
-    # the weather sketch from the real runs, verbatim (20 Oct and 1 Nov runs' user_request)
-    assert blocks[1].startswith("/curate-skills:curate Build me a FaaSr workflow that compares this winter's "
-                                "weather in Corvallis, Oregon with the past 10 years. Download the NOAA "
-                                "GHCN-Daily CSV for station USC00351862.")
-    assert blocks[1].endswith("Temperatures in the data are in tenths of a degree Celsius.")
+    # the weather sketch that ran as corvallis-winter-weather-v2 (2026-11-30, Pegasus and FaaSr), verbatim
+    assert blocks[1].startswith("/curate-skills:curate Download daily NOAA GHCN weather data for the Corvallis, "
+                                "Oregon station.")
+    assert "compare winter 2024-25 (Dec 2024 - Feb 2025) daily values with the 10-year average" in blocks[1]
+    assert blocks[1].endswith("State the exact date range used for winter 2024-25 and for the 10-year average, "
+                              "and confirm the station's data covers both.")
+    assert "FaaSr" not in blocks[1]
     assert ("This command runs the entire pipeline (sketch → outline → reuse → design → code + tests → "
-            "bundle → [deploy → monitor, if you choose it at Gate 4] → catalog), stopping at each gate for your "
+            "workflow draft → [deploy → monitor, if you choose it at Gate 4] → catalog), stopping at each gate for your "
             "review (see [Gates](#gates))") in flat
     assert "published in `workflows/<name>-v<N>/` in the folder you started in" in flat
     assert "faasr_output" not in quick

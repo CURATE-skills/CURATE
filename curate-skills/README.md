@@ -1,12 +1,14 @@
 # curate-skills
 
 A Claude Code plugin that turns a plain-language description of a scientific workflow into a
-[FaaSr](https://faasr.io) serverless workflow.
+workflow that runs on [FaaSr](https://faasr.io) or [Pegasus](https://pegasus.isi.edu), written as a
+CWL `workflow.yml`.
 
 **What it is.** A pipeline of stages — skeleton → reuse → resolve → generate → emit → (deploy →
 monitor) → finalize — that stops at **human approval gates** after each stage. Functions are
-generated one at a time by a subagent and tested locally against FaaSr stand-ins
-before you see them. Verified functions go into a catalog that later runs reuse.
+generated one at a time by a subagent and stub-tested locally (called on local copies of their
+input files, in an isolated environment) before you see them. Verified functions go into a
+catalog that later runs reuse.
 
 ### Skills
 
@@ -17,8 +19,8 @@ before you see them. Verified functions go into a catalog that later runs reuse.
 | `/curate-skills:curate-reuse` | Searches the catalog; decides reuse, adapt or new for each step |
 | `/curate-skills:curate-resolve` | Adds the details: input/output files, data flow, packages, and the date ranges dated data uses, read against the day it ran (Gate 2) |
 | `/curate-skills:curate-generate` | Writes and tests each function (Gate 3) |
-| `/curate-skills:curate-emit` | Builds and validates the FaaSr workflow file and bundle (Gate 4) |
-| `/curate-skills:curate-deploy` | Deploys the bundle to your repo and bucket, or runs it on Pegasus/HTCondor, asking before each step (optional) |
+| `/curate-skills:curate-emit` | Writes and validates the CWL workflow draft (`workflow.yml`); the target's bundle is built at deploy (Gate 4) |
+| `/curate-skills:curate-deploy` | Deploys the workflow to FaaSr (your repo and bucket) or runs it on Pegasus, asking before each step; the target's bundle is built at deploy (optional) |
 | `/curate-skills:curate-monitor` | Watches a deployed or Pegasus run until it succeeds, fails or times out |
 | `/curate-skills:wda-finalize` | Summarizes the run and saves verified functions to the catalog (Gate 5) |
 | `/curate-skills:curate-catalog` | Inspects and manages the catalog: where, list, search, import, export |
@@ -35,7 +37,8 @@ on local paths, so the same code runs on FaaSr and on Pegasus.
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (tested 0.13.1). 
 - `python3` 3.9 or newer
 - `git`, to clone this repository.
-- Only for deploying: a GitHub account, an S3 bucket — see [Deploy](#deploy).
+- Only for FaaSr: a GitHub account and an S3 bucket (see [Deploy to FaaSr](#deploy-to-faasr-optional)).
+- Only for Pegasus: Pegasus and HTCondor (see [Run on Pegasus](#run-on-pegasus-optional)).
 
 ## Install
 
@@ -71,7 +74,7 @@ folder, then:
 
 ### Run your own workflow
 
-This command runs the entire pipeline (sketch → outline → reuse → design → code + tests → bundle →
+This command runs the entire pipeline (sketch → outline → reuse → design → code + tests → workflow draft →
 [deploy → monitor, if you choose it at Gate 4] → catalog), stopping at each gate for your review
 (see [Gates](#gates)).
 
@@ -85,11 +88,11 @@ session itself lives in `.curate/sessions/` (see [Where files live](#where-files
 
 ### Not sure what to try? Use the weather example
 
-A FaaSr weather visualization workflow on real NOAA data (Corvallis, Oregon: this winter against
+A weather visualization workflow on real NOAA data (Corvallis, Oregon: this winter against
 the past 10 years):
 
 ```text
-/curate-skills:curate Build me a FaaSr workflow that compares this winter's weather in Corvallis, Oregon with the past 10 years. Download the NOAA GHCN-Daily CSV for station USC00351862. Then, in parallel, process precipitation (PRCP), minimum temperature (TMIN) and maximum temperature (TMAX): for each, take the values from 2025-01-01 to 2025-03-01, and the daily average over the same dates in each of the previous 10 years (extend that window by 30 days). Finally, plot a figure with three panels (precipitation, max temperature, min temperature) showing this year as a solid line and the 10-year average as a dashed line. Temperatures in the data are in tenths of a degree Celsius.
+/curate-skills:curate Download daily NOAA GHCN weather data for the Corvallis, Oregon station. For each of three variables (precipitation PRCP, minimum temperature TMIN, maximum temperature TMAX), compare winter 2024-25 (Dec 2024 - Feb 2025) daily values with the 10-year average for the same days. Process the three variables in parallel, one per variable. Finally, make one figure with three panels (one per variable) showing winter 2024-25 vs the 10-year average. Put the legend outside the plotting area so it never covers data, and label temperature axes in °C (precipitation in mm). State the exact date range used for winter 2024-25 and for the 10-year average, and confirm the station's data covers both.
 ```
 
 ### Reproduce E2 from the CURATE paper
@@ -157,9 +160,10 @@ that names both is refused: say `--session <id>` or `--run <workflow-id>/<run-id
 
 `/curate-skills:curate-catalog where | list | search <q> | init | import <path> | export <dir>`
 
-## Deploy (optional)
+## Deploy to FaaSr (optional)
 
-Deploys the bundle to **your own** GitHub repo and S3 bucket, then runs it.
+Deploys the workflow to FaaSr on GitHub Actions, using **your own** GitHub repo and S3 bucket, then
+runs it. The FaaSr bundle is built from the approved version at deploy.
 
 ### 1. Prerequisites
 - **Action repo** with a first commit (https://github.com/new, tick "Add a README").
@@ -351,7 +355,9 @@ In the folder you started in (the project):
   folder: Pegasus's `workflow.yml` (no host paths), `functions/`, `inputs/`; the host's catalogs
   and `pegasus.properties` go in `work/`. Sessions approved before workflow versions (whose bundle
   was in `faasr_output/` or `.curate/runs/<id>/pegasus/ir/`) can no longer be deployed, run or
-  monitored: start again from their spec (`--start-at emit --from-run <session_id>`).
+  monitored: start again from their spec (`--start-at emit --from-run <session_id>`). Versions
+  published before generated file names kept the spec's names and extensions (`curate:name`) are
+  refused at deploy: publish a new version with `--start-at emit --from-run <session_id>`.
 
 Elsewhere:
 

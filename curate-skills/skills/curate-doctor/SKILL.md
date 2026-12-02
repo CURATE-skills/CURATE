@@ -36,4 +36,4 @@ Doctor only reads. Don't try to fix anything yourself and don't run other comman
 investigate: installing tools, changing the shell, relaunching Claude Code and editing
 `~/.config/curate/.env` are the user's steps. Never read, print, echo or ask for a credential,
 and never open a `.env` file; doctor reports variable names only. For deploy settings, point the
-user to the README's Deploy section and `.env.template` in the plugin folder.
+user to the README's Deploy to FaaSr section and `.env.template` in the plugin folder.
