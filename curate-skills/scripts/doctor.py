@@ -345,7 +345,7 @@ def check_deploy_vars(r: Report, env, sources: dict | None = None) -> bool:
     branch = str(env.get("FAASR_ACTION_BRANCH", "")).strip()
     if missing:
         r.add("deploy", "variables", "fail", f"not set: {', '.join(missing)}. Copy curate-skills/.env.template "
-              "to ~/.config/curate/.env, chmod 600 it and fill it in (README, Deploy).")
+              "to ~/.config/curate/.env, chmod 600 it and fill it in (README, Deploy to FaaSr).")
     else:
         r.add("deploy", "variables", "ok", "set: " + ", ".join(_source(sources, n) for n in DEPLOY_VARS + S3_KEY_VARS)
               + f"; branch {branch or 'main (FAASR_ACTION_BRANCH unset)'} (values not shown)")
@@ -485,7 +485,7 @@ def check_repo_online(r: Report, env, token, opener=None):
     if status != 200:
         why = {401: f"the token was rejected (expired or revoked?). {CLASSIC_HOWTO}",
                404: "not found, or the token can't see it"}.get(status, f"HTTP {status or body}")
-        r.add("deploy", "action repo", "fail", f"{user}/{repo}: {why}. Create the repo (README, Deploy) "
+        r.add("deploy", "action repo", "fail", f"{user}/{repo}: {why}. Create the repo (README, Deploy to FaaSr) "
               "or fix FAASR_GH_USERNAME / FAASR_ACTION_REPO / the token.")
         return
 
