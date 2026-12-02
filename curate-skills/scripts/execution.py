@@ -1,8 +1,8 @@
 """Runs: one deploy of an approved workflow version, with the target's bundle built from it.
 
-  <project>/.curate/workflows/<workflow-id>/runs/<run-id>/state.json       the run's state
-  <project>/.curate/workflows/<workflow-id>/runs/<run-id>/bundle/          the builder's output
-  <project>/.curate/workflows/<workflow-id>/runs/<run-id>/manifest.json    ids.write_manifest
+  <project>/workflows/<workflow-id>/runs/<run-id>/state.json       the run's state
+  <project>/workflows/<workflow-id>/runs/<run-id>/bundle/          the builder's output
+  <project>/workflows/<workflow-id>/runs/<run-id>/manifest.json    ids.write_manifest
 
 A run is opened by a session's Gate 4 (or "Start this run?"), and belongs to it,
 or by `--start-at deploy --workflow <id>` / `--from-run`, and stands alone (runstate.py says how

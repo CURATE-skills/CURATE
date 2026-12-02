@@ -1,4 +1,4 @@
-"""Workflow IDs, run IDs, the .curate/workflows/ layout, versions and bundle manifests (CWL IR
+"""Workflow IDs, run IDs, the workflows/ layout, versions and bundle manifests (CWL IR
 brief, "Workflow and run IDs"; docs/CWL_IR.md, "Identity and versions" and "Layout").
 
   workflow ID   <name>-v<N>                e.g. corvallis-winter-v3   (parse: ^(.+)-v(\\d+)$)
@@ -368,7 +368,7 @@ def plan_publish(draft, name: str, project, catalog=None) -> dict:
 
 
 def publish(draft, name: str, project, version: int, approved_hash: str, approved: dict | None = None) -> dict:
-    """Copy an approved draft to .curate/workflows/<name>-v<version>/ atomically and add its identity.
+    """Copy an approved draft to workflows/<name>-v<version>/ atomically and add its identity.
     Refuses a draft whose tree hash is not the approved one, and an existing version folder.
     `approved` (what Gate 4 approved: the spec, its run) goes in approved.json, outside the version
     hash, so a version carries what a later deploy needs to build it, wherever it is moved."""

@@ -76,8 +76,8 @@ def node_basis(node_dict) -> str:
 
 # ── sessions and runs ───────────────────────────────────────
 #
-# A session (<project>/.curate/runs/<run-id>/) is one /curate session. A run
-# (<project>/.curate/workflows/<workflow-id>/runs/<run-id>/) is one deploy of a published version,
+# A session (<project>/.curate/sessions/<session-id>/) is one /curate session. A run
+# (<project>/workflows/<workflow-id>/runs/<run-id>/) is one deploy of a published version,
 # on FaaSr or Pegasus; it has its own state.json ("kind": "execution"). It is opened either by a
 # session's Gate 4 (or "Start this run?"), and then belongs to it ("session"), or by
 # `--start-at deploy` (--workflow / --from-run), and then stands alone with its own stages.

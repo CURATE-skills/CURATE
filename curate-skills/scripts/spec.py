@@ -2017,7 +2017,7 @@ def _deploy_source(args, project: Path) -> tuple[str, Optional[dict], Optional[P
 
 def _start_deploy(args) -> dict:
     """--start-at deploy: a new run of an approved version, standing alone (no generation
-    run): .curate/workflows/<workflow-id>/runs/<run-id>/. It builds with the spec Gate 4 approved
+    run): workflows/<workflow-id>/runs/<run-id>/. It builds with the spec Gate 4 approved
     (the version's approved.json, or for an older version the run that approved it), goes through
     "Start this run?", deploy and monitor, and ends at Gate 5 (nothing is saved: the version was
     published and saved by the run that approved it)."""
