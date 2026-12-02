@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import monitor as M
+from versioned import versioned_bundle
 
 FAKE = {"GH_PAT": "ghp_" + "M" * 36, "S3_AccessKey": "AKIA" + "N" * 16, "S3_SecretKey": "s3cr3t-" + "p" * 33}
 INV = "2026-11-01-17-33-10"
@@ -39,14 +40,12 @@ def env(monkeypatch):
 
 @pytest.fixture
 def run(tmp_path):
-    bundle = tmp_path / "faasr_output" / "wx"
-    bundle.mkdir(parents=True)
-    (bundle / "workflow.json").write_text("{}")
+    fields, _ = versioned_bundle(tmp_path, {"workflow.json": "{}"}, wid="wx-v1")  # no outputs.json: Arguments
     r = tmp_path / ".curate" / "runs" / "r1"
     (r / "deploy").mkdir(parents=True)
     (r / "deploy" / "workflow.json").write_text(json.dumps(WF))
     (r / "state.json").write_text(json.dumps({
-        "schema_version": 2, "run_id": "r1", "stage": "monitor", "bundle_dir": str(bundle), "deploy_choice": "yes",
+        "schema_version": 2, "run_id": "r1", "stage": "monitor", **fields, "deploy_choice": "yes",
         "spec": {"name": "wx", "nodes": [{"name": "dl"}, {"name": "pr"}, {"name": "pl"}]},
         "iteration": 0, "max_iterations": 5,
         "history": [{"gate": 4, "decision": "approve"}],
@@ -267,7 +266,7 @@ def test_timeout_then_resume_continues_the_same_invocation(run, env, capsys):
     assert s["stage"] == "stopped" and s["stopped_from"] == "monitor" and s["history"][-1]["decision"] == "timed-out"
     assert "not finished (timed out)" in report(out)
     # resume: begin re-enters monitor (never deploy), and the same invocation is polled again
-    S.main(["begin", "--run", str(run), "--stage", "monitor"])
+    S.main(["begin", "--session", str(run), "--stage", "monitor"])
     assert json.loads(capsys.readouterr().out)["mode"] == "resume" and state(run)["stage"] == "monitor"
     world.runs["plot"] = plot
     code, out = poll(capsys, run, world)
@@ -300,7 +299,7 @@ def test_job_logs_are_fetched_once_and_runs_of_other_invocations_ignored(run, en
     first = dict(world.blob_fetches)
     assert all(n == 1 for n in first.values()) and other in first
     S = __import__("spec")
-    S.main(["begin", "--run", str(run), "--stage", "monitor"])
+    S.main(["begin", "--session", str(run), "--stage", "monitor"])
     capsys.readouterr()
     world.runs["plot"] = plot
     code, out = poll(capsys, run, world)
@@ -347,7 +346,7 @@ def test_runs_without_a_log_are_success_unconfirmed_and_need_the_users_acceptanc
 def test_catalog_refuses_to_save_a_deployed_run_before_success(run, env, capsys):
     import catalog
     assert "not been confirmed to work" in catalog.deployed_run_problem(state(run))
-    code = catalog.main(["save-workflow", "--run", str(run), "--catalog-dir", str(run / "cat")])
+    code = catalog.main(["save-workflow", "--session", str(run), "--catalog-dir", str(run / "cat")])
     assert code != 0 and "not been confirmed to work" in capsys.readouterr().out
 
 
@@ -419,7 +418,7 @@ def test_minutes_given_on_resume_replace_the_pinned_value(run, env, capsys):
     plot = world.runs.pop("plot")
     code, out = poll(capsys, run, world, "--minutes", "0.5")
     assert out["result"] == "timeout" and state(run)["monitor"]["settings"]["minutes"] == 0.5
-    S.main(["begin", "--run", str(run), "--stage", "monitor"])
+    S.main(["begin", "--session", str(run), "--stage", "monitor"])
     capsys.readouterr()
     world.runs["plot"] = plot
     code, out = poll(capsys, run, world, "--minutes", "10")
@@ -435,11 +434,13 @@ def test_download_outputs_copies_files_with_a_manifest_and_leaves_the_run_alone(
     dest = tmp_path / "backup" / "r1-outputs"
     code = M.main(["download-outputs", "--run", str(run), "--to", str(dest)], s3_factory=world.reader)
     out = json.loads(capsys.readouterr().out)
-    assert code == 0 and [f["key"] for f in out["files"]] == OUTPUTS
-    fig = next(f for f in out["files"] if f["key"] == "wx-cs/fig.png")
-    assert fig["size"] == 9 and fig["last_modified"] == "2026-11-02T01:41:00+00:00" and len(fig["sha256"]) == 64
+    assert code == 0 and [f["target_details"]["key"] for f in out["files"]] == OUTPUTS
+    fig = next(f for f in out["files"] if f["path"] == "wx-cs/fig.png")
+    assert fig["size"] == 9 and len(fig["sha256"]) == 64 and fig["kind"] == "file" and fig["deliver_as"] is None
+    assert fig["target_details"]["last_modified"] == "2026-11-02T01:41:00+00:00"
+    assert fig["target_details"]["saved_as"] == str(dest / "wx-cs" / "fig.png")
     assert (dest / "wx-cs" / "fig.png").read_bytes() == b"png-bytes"
-    assert json.loads((dest / "manifest.json").read_text())["invocation_id"] == INV
+    assert json.loads((dest / "manifest.json").read_text())["target_details"]["invocation_id"] == INV
     assert {p: p.read_bytes() for p in run.rglob("*") if p.is_file()} == before
     assert {c[0] for c in world.s3_calls} <= {"head", "get"}  # read-only
 
@@ -461,8 +462,71 @@ def test_download_outputs_refuses_unsafe_targets_and_skips_secrets(run, env, cap
     assert not (dest / "wx-cs" / "station.csv").exists() and FAKE["S3_SecretKey"] not in json.dumps(out)
 
 
+def _download(capsys, world, *argv):
+    code = M.main(["download-outputs", *argv], s3_factory=world.reader)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_download_outputs_goes_to_the_runs_own_outputs_by_default(run, env, capsys):
+    world = World().finish_all()
+    code, out = _download(capsys, world, "--run", str(run))
+    dest = run / "outputs"  # a session made before runs had their own folder: its own outputs/
+    assert code == 0 and out["to"] == str(dest) and (dest / "wx-cs" / "fig.png").read_bytes() == b"data"
+    assert json.loads((dest / "manifest.json").read_text())["target_details"]["invocation_id"] == INV
+
+
+def test_a_partial_download_then_a_full_one_fills_in_the_rest(run, env, capsys):
+    world = World().finish_all()
+    del world.s3["wx-cs/fig.png"]  # not written yet
+    code, out = _download(capsys, world, "--run", str(run))
+    dest = run / "outputs"
+    assert code == 1 and out["skipped"] == [{"path": "wx-cs/fig.png", "key": "wx-cs/fig.png", "reason": "missing"}]
+    first = (dest / "wx-cs" / "station.csv").stat().st_mtime_ns
+    world.s3["wx-cs/fig.png"] = ("png", AFTER)
+    code, out = _download(capsys, world, "--run", str(run))
+    assert code == 0 and out["skipped"] == [] and [f["target_details"]["key"] for f in out["files"]] == OUTPUTS
+    assert (dest / "wx-cs" / "fig.png").read_bytes() == b"png"
+    assert (dest / "wx-cs" / "station.csv").stat().st_mtime_ns == first  # kept, not rewritten
+    m = json.loads((dest / "manifest.json").read_text())
+    assert len(m["copies"]) == 2 and {f["status"] for f in m["files"]} == {"kept", "added"}
+
+
+def test_the_runs_outputs_are_never_overwritten(run, env, capsys):
+    world = World().finish_all()
+    _download(capsys, world, "--run", str(run))
+    dest = run / "outputs"
+    (dest / "wx-cs" / "cmp_1.csv").write_text("edited by hand")
+    code, out = _download(capsys, world, "--run", str(run))
+    assert code == 1 and out["skipped"][0]["key"] == "wx-cs/cmp_1.csv" and "not overwritten" in out["skipped"][0]["reason"]
+    assert (dest / "wx-cs" / "cmp_1.csv").read_text() == "edited by hand"
+    m = json.loads((dest / "manifest.json").read_text())
+    other = {**m, "target_details": {**m["target_details"], "invocation_id": "another"}}
+    (dest / "manifest.json").write_text(json.dumps(other))
+    code, out = _download(capsys, world, "--run", str(run))
+    assert code == 2 and "invocation another" in out["error"]
+    (dest / "manifest.json").unlink()
+    code, out = _download(capsys, world, "--run", str(run))
+    assert code == 2 and "has no manifest.json" in out["error"]
+
+
+def test_a_manifest_from_before_the_one_schema_still_names_its_invocation(run, env, capsys):
+    world = World().finish_all()
+    _download(capsys, world, "--run", str(run))
+    mf = run / "outputs" / "manifest.json"
+    old = {"run": "r", "target": "faasr", "invocation_id": "another", "bucket": "b", "downloaded_at": AFTER,
+           "files": [], "skipped": [], "copies": [AFTER]}
+    mf.write_text(json.dumps(old))
+    code, out = _download(capsys, world, "--run", str(run))
+    assert code == 2 and "invocation another" in out["error"]
+    mf.write_text(json.dumps({**old, "invocation_id": INV}))
+    code, out = _download(capsys, world, "--run", str(run))
+    m = json.loads(mf.read_text())  # filled in, and rewritten in the new schema
+    assert code == 0 and m["copies"] == [AFTER, m["written_at"]] and "invocation_id" not in m
+    assert m["target_details"]["invocation_id"] == INV
+
+
 @pytest.mark.parametrize("config,expected", [
-    ("${user_config.monitor_minutes}", (10.0, "default")),  # --plugin-dir: left unsubstituted
+    ("${user_config.monitor_minutes}", (10.0, "default (plugin setting not filled in)")),  # --plugin-dir: left unsubstituted
     ("", (10.0, "default")),
     ("3", (3.0, "plugin setting")),
 ])
@@ -538,9 +602,10 @@ def test_recheck_after_a_failure_polls_the_same_invocation_and_can_replace_the_v
     world.runs["plot"].remove(next(r for r in world.runs["plot"] if r["id"] == late))
     code, out = poll(capsys, run, world)  # the old false FAILURE: the late run not listed yet
     assert out["result"] == "failure" and state(run)["stage"] == "stopped"
-    assert out["recheck_command"] == "/curate-skills:curate-monitor --run r1"
+    # a session from before runs kept their own state: by its session id (its records are its own)
+    assert out["recheck_command"] == f"/curate-skills:curate-monitor --run {state(run)['run_id']}"
     # curate-monitor --run r1: begin resumes monitor; poll re-checks the same invocation
-    S.main(["begin", "--run", str(run), "--stage", "monitor"])
+    S.main(["begin", "--session", str(run), "--stage", "monitor"])
     assert json.loads(capsys.readouterr().out)["mode"] == "resume"
     world.add_run("plot")
     world.s3["wx-cs/fig.png"] = ("new figure", AFTER)
@@ -604,3 +669,149 @@ def test_deploy_progress_line():
     assert M.D.progress_line(["publish"]) == "published"
     assert M.D.progress_line(["invoke", "publish", "upload", "register"]) == \
         "published · uploaded · registered · invoked"
+
+
+# ── a run in the new layout, named <workflow-id>/<run-id> ────────────────────
+
+from test_flags import deployed  # noqa: E402,F401  (fixture)
+from test_start import source_run  # noqa: E402,F401  (fixture)
+
+
+def test_download_and_status_by_wid_rid_use_the_runs_own_folder(deployed, env, capsys):  # noqa: F811
+    import runstate
+    s = state(deployed)
+    ref, run_dir = s["execution"]["reference"], Path(s["execution"]["dir"])
+    (run_dir / "deploy").mkdir(parents=True, exist_ok=True)
+    (run_dir / "deploy" / "workflow.json").write_text(json.dumps(WF))
+    runstate.update(run_dir, lambda x: x.update(deploy={"deploy_name": "wx-cs", "invocation_id": INV}))
+    world = World()
+    keys = [o["key"] for o in M.run_outputs(run_dir, runstate.load(run_dir), WF)]  # the bundle's outputs.json
+    world.s3.update({k: ("data", AFTER) for k in keys})
+    code, out = _download(capsys, world, "--run", ref)
+    delivered = M.built_deliverables(run_dir, runstate.load(run_dir), WF)
+    assert code == 0 and out["to"] == str(run_dir / "outputs") and len(out["files"]) == len(delivered) > 0
+    assert all((run_dir / "outputs" / d["deliver_as"]).is_file() for d in delivered)
+    assert not any((run_dir / "outputs" / k).exists() for k in keys)  # intermediates only with --all
+    code, out = _download(capsys, world, "--run", ref, "--all")
+    assert code == 0 and all((run_dir / "outputs" / "_all" / k).is_file() for k in keys)
+    assert not (Path(s["project_dir"]) / "results").exists() and not (Path(deployed) / "outputs").exists()
+    assert M.main(["status", "--run", ref]) == 0 and json.loads(capsys.readouterr().out)["ok"]
+
+
+def test_a_run_of_a_version_deployment_saves_its_outputs_without_the_s3_prefix(deployed, env, capsys):  # noqa: F811
+    """One deployment per version: the run's outputs are under <deploy name>/<run id>/ in S3, and
+    land directly in the run's outputs/."""
+    import deploy as D
+    import runstate
+    s = state(deployed)
+    ref, run_dir, rid = s["execution"]["reference"], Path(s["execution"]["dir"]), s["execution"]["run_id"]
+    bundle_wf = json.loads((Path(s["execution"]["bundle_dir"]) / "workflow.json").read_text())
+    wf = D.deploy_copy(D.fill_placeholders(bundle_wf)[0], s["workflow_id"], rid, "alice", "r", "main")[0]
+    (run_dir / "deploy").mkdir(parents=True, exist_ok=True)
+    (run_dir / "deploy" / "workflow.json").write_text(json.dumps(wf))
+    runstate.update(run_dir, lambda x: x.update(deploy={"scheme": "version", "deploy_name": wf["WorkflowName"],
+                                                         "invocation_id": INV}))
+    keys = [o["key"] for o in M.run_outputs(run_dir, runstate.load(run_dir), wf)]
+    assert keys and all(k.startswith(f"{wf['WorkflowName']}/{rid}/") for k in keys)
+    world = World()
+    world.s3.update({k: ("data", AFTER) for k in keys})
+    code, out = _download(capsys, world, "--run", ref)
+    assert code == 0, out
+    assert {f["deliver_as"] for f in out["files"]} == \
+        {d["deliver_as"] for d in M.built_deliverables(run_dir, runstate.load(run_dir), wf)}
+    code, out = _download(capsys, world, "--run", ref, "--all")
+    assert code == 0, out
+    assert all((run_dir / "outputs" / "_all" / k.split("/", 2)[2]).is_file() for k in keys)
+    assert not (run_dir / "outputs" / wf["WorkflowName"]).exists()
+    assert not (run_dir / "outputs" / "_all" / wf["WorkflowName"]).exists()
+
+
+def _tree(folder: Path) -> dict:
+    """{path: bytes} under folder, without CURATE's own files (manifest.json on both targets;
+    run-report.json and FAILED.txt are Pegasus's)."""
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*"))
+            if p.is_file() and p.name not in ("manifest.json", "run-report.json", "FAILED.txt")}
+
+
+def test_faasr_and_pegasus_give_the_same_outputs_tree_for_mapreduce(deployed, env, capsys, tmp_path):  # noqa: F811
+    """The version's deliverables at their curate:deliver_as paths on both targets: FaaSr's
+    download-outputs (deliverables only by default) and Pegasus's collect of deliver/."""
+    import sys
+    import runstate
+    import pegasus_monitor as PM
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "curate_ir"))
+    import cwl_pegasus as CP
+    from cwl.validate import validate
+    s = state(deployed)
+    ref, run_dir, rid = s["execution"]["reference"], Path(s["execution"]["dir"]), s["execution"]["run_id"]
+    vdir = Path(s["version_dir"])
+    # FaaSr: every object the run wrote is in S3 (17 for MapReduce); outputs/ gets the deliverables
+    bundle_wf = json.loads((Path(s["execution"]["bundle_dir"]) / "workflow.json").read_text())
+    wf = M.D.deploy_copy(M.D.fill_placeholders(bundle_wf)[0], s["workflow_id"], rid, "alice", "r", "main")[0]
+    (run_dir / "deploy").mkdir(parents=True, exist_ok=True)
+    (run_dir / "deploy" / "workflow.json").write_text(json.dumps(wf))
+    runstate.update(run_dir, lambda x: x.update(deploy={"scheme": "version", "deploy_name": wf["WorkflowName"],
+                                                         "invocation_id": INV}, monitor={"result": "success"}))
+    keys = [o["key"] for o in M.run_outputs(run_dir, runstate.load(run_dir), wf)]
+    assert len(keys) == 17
+    world = World()
+    world.s3.update({k: (f"bytes of {k.rsplit('/', 1)[1]}", AFTER) for k in keys})
+    code, out = _download(capsys, world, "--run", ref)
+    assert code == 0, out
+    faasr = _tree(run_dir / "outputs")
+    faasr_m = json.loads((run_dir / "outputs" / "manifest.json").read_text())
+    # Pegasus: its deliver/ holds the same files at their deliver_as paths (what collect copies)
+    built = CP.build(validate(vdir / "workflow.yml", vdir / "inputs.yml")[0], "mr")
+    deliver = tmp_path / "deliver"
+    for d in built["deliverables"]:
+        (deliver / d["deliver_as"]).parent.mkdir(parents=True, exist_ok=True)
+        (deliver / d["deliver_as"]).write_text(f"bytes of {d['file']}")
+    peg_run = tmp_path / "peg-run"
+    folder, skipped = PM.output_folder(peg_run, {"run_id": "p1"}, str(deliver), None, "success", "")
+    assert skipped == []
+    pegasus = _tree(Path(folder))
+    assert faasr == pegasus and len(faasr) == 5
+    assert sorted(faasr) == [f"results/word_count_{i}.json" for i in range(1, 6)]
+    # one manifest schema: the same fields, and the same values but for the run, the times and target_details
+    peg_m = json.loads((Path(folder) / "manifest.json").read_text())
+    assert list(faasr_m) == list(peg_m) == ["run", "target", "result", "written_at", "files", "skipped", "copies",
+                                            "target_details"]
+    assert (faasr_m["target"], peg_m["target"]) == ("faasr", "pegasus")
+    assert faasr_m["result"] == peg_m["result"] == "success"
+
+    def common(m):
+        return sorted(({k: v for k, v in f.items() if k != "target_details"} for f in m["files"]),
+                      key=lambda f: f["path"])
+    assert common(faasr_m) == common(peg_m)
+    assert all(list(f) == ["path", "deliver_as", "kind", "size", "sha256", "status", "target_details"]
+               and f["deliver_as"] == f["path"] and f["kind"] == "deliverable"
+               for m in (faasr_m, peg_m) for f in m["files"])
+    assert set(faasr_m["target_details"]) == {"invocation_id", "bucket", "contents"}
+    assert set(faasr_m["files"][0]["target_details"]) == {"key", "action", "last_modified", "saved_as"}
+    assert peg_m["target_details"] == {"pegasus_run_dir": None} and peg_m["files"][0]["target_details"] == {}
+    # a file edited by hand is skipped under the same path on both targets (FaaSr adds its S3 key)
+    mine = "results/word_count_1.json"
+    for d in (run_dir / "outputs", Path(folder)):
+        (d / mine).write_text("edited by hand")
+    code, out = _download(capsys, world, "--run", ref)
+    _, skipped = PM.output_folder(peg_run, {"run_id": "p1"}, str(deliver), None, "success", "")
+    assert code == 1 and [list(x) for x in out["skipped"]] == [["path", "key", "reason"]]
+    assert [x["path"] for x in out["skipped"]] == [x["path"] for x in skipped] == [mine]
+    assert out["skipped"][0]["key"] in keys
+    (run_dir / "outputs" / mine).write_bytes(faasr[mine])
+    # --all adds every object under _all/ and leaves the deliverables as they were
+    code, out = _download(capsys, world, "--run", ref, "--all")
+    assert code == 0 and {f["status"] for f in out["files"] if f["kind"] == "deliverable"} == {"kept"}
+    tree = _tree(run_dir / "outputs")
+    assert {k for k in tree if not k.startswith("_all/")} == set(pegasus)
+    assert sorted(k for k in tree if k.startswith("_all/")) == sorted(f"_all/{k.split('/', 2)[2]}" for k in keys)
+
+
+def test_a_stopped_run_names_curate_resume_first(run, env, capsys):
+    world = World().finish_all()
+    world.runs.pop("plot")
+    code, out = poll(capsys, run, world, "--minutes", "0.5")
+    assert out["result"] == "timeout"
+    first, second = out["stop_message"].splitlines()
+    assert first == f"To continue: `{out['resume_command']}`" and first.startswith("To continue: `/curate-skills:curate --resume ")
+    assert second.startswith("Or, to re-check just this invocation") and second.endswith(f"`{out['recheck_command']}`")

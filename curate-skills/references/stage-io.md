@@ -1,6 +1,6 @@
 # Stage inputs, imports and preconditions
 
-Every stage skill accepts `--run <run_id>` (an existing run) or `--from <file>` (start a new run
+Every stage skill accepts `--session <session_id>` (an existing session) or `--from <file>` (start a new session
 from your own file, via `spec.py import`). Before doing anything, `spec.py begin` checks the
 stage's inputs (`spec.py require`) and, if something is missing, says what and which skill
 produces it.
@@ -14,19 +14,21 @@ produces it.
 | resolve | reuse decisions made for the current spec | curate-reuse |
 | generate | a resolved spec: inputs/outputs on every node, no `check` errors, a description for every function to generate, resolved from the current reuse decisions; plus the foreground setting when anything is generated | curate-resolve |
 | emit | code for every function, generated for the current spec | curate-generate |
-| deploy | Gate 4 approved with Approve & deploy, a validated bundle for the current spec, its recorded hash | curate-emit |
-| monitor | the deploy stage started the workflow (InvocationID recorded) | curate-deploy |
-| finalize | a validated bundle built from the current spec; after a deploy, a monitor result of success (or success with an unconfirmed match) | curate-emit, curate-monitor |
+| deploy | Gate 4 approved with Approve & deploy to FaaSr or Approve & run on Pegasus; the published version (unchanged) and, for FaaSr, the bundle built from it with its manifest (runs approved before versions: a validated bundle and its recorded hash) | curate-emit |
+| monitor | the deploy stage started the workflow (FaaSr: InvocationID recorded; Pegasus: the launch step done) | curate-deploy |
+| finalize | a validated workflow draft built from the current spec, published as a version at Gate 4; after a FaaSr deploy, a monitor result of success (or success with an unconfirmed match); after a Pegasus run, success | curate-emit, curate-monitor |
 
 ## Start points (`/curate --start-at <stage>`)
 
 `spec.py start --at <stage>` creates a **new** run from exactly one source; the source is never
 written (it is read without the run lock). `/curate` then shows the returned `summary` and asks
-"Start this run? Yes / Stop"; Stop marks the new run stopped and deletes nothing.
+"Start this run? Yes / Stop" (for `--start-at deploy`: "Yes, deploy to FaaSr (cloud)" / "Yes, run
+on Pegasus (<where> · <image>)" / "Yes, run on Pegasus with a different image…" / "Stop", the
+returned `start_options`); Stop marks the new run stopped and deletes nothing.
 
 | Source | Allowed stages | What is used |
 |---|---|---|
-| `--from-run <run_id or folder>` | reuse, resolve, generate, emit, deploy, finalize | the latest approval snapshot `history/NNN-gateN-approve.json` of: Gate 1 (reuse), Gate 2 (resolve, generate), Gate 3 (emit), Gate 4 (deploy, finalize). Deploy also needs the bundle's hash (from the snapshot, or for runs approved before hashes existed, `bundle_hash` in the source's state.json for the same bundle) and refuses a bundle that changed |
+| `--from-run <run_id or folder>` | reuse, resolve, generate, emit, deploy, finalize | the latest approval snapshot `history/NNN-gateN-approve.json` of: Gate 1 (reuse), Gate 2 (resolve, generate), Gate 3 (emit), Gate 4 (deploy, finalize). A versioned source (Gate 4 published a version) carries that version over and refuses one that changed since it was published; the new run builds its own bundle from it. A source approved before versions needs the bundle's hash instead (from the snapshot, or for runs approved before hashes existed, `bundle_hash` in the source's state.json for the same bundle) and refuses a bundle that changed |
 | `--from-bundle <folder>` | generate (needs `--existing-code`), emit | the bundle's `spec.json` with code |
 | `--from-file <file>` | as `--from` below | the file |
 | `--sketch-file <file>` | skeleton | the sketch |
@@ -57,7 +59,7 @@ approved, unsuperseded Gate 3 after the last Gate 2 approval is refused. The sum
 
 An imported file counts as approved (the history records `imported` with the file's sha256).
 `--review` stops at the gate before the stage instead (reuse → Gate 1, generate → Gate 2,
-emit → Gate 3). Every `init` flag works (`--catalog`, `--mga-retries`, `--stubtest-mode`,
+emit → Gate 3). Every `init` flag works (`--catalog`, `--mga-retries`,
 `--attach`, `--context`). Without a sketch, the request text is built from the spec's name and
 description; `--request-file` overrides it.
 
@@ -68,7 +70,7 @@ description; `--request-file` overrides it.
 | resolve | `skeleton.json` | `--candidates candidates.json` (required; catalog ids must exist in the run's catalog) |
 | generate | complete WorkflowSpec (or a bundle's `spec.json`) | `--functions DIR`; `--existing-code keep\|rewrite\|ignore` (required whenever there is code); `--review` |
 | emit | WorkflowSpec with code for every node | `--functions DIR`, `--review` |
-| finalize | not supported (a bundle has no stub-test results) | use `--run` |
+| finalize | not supported (a bundle has no stub-test results) | use `--session` |
 
 At generate, any code you bring — a `--functions` folder, or code already inside the spec
 (e.g. a bundle's `spec.json`) — needs an explicit `--existing-code`. Without one, the import creates nothing and returns

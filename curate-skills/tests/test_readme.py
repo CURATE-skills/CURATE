@@ -18,7 +18,7 @@ def test_every_skill_named_exists_and_every_user_skill_is_named():
         p.name for p in (PLUGIN / "skills").iterdir()}
     have = {p.name for p in (PLUGIN / "skills").iterdir() if (p / "SKILL.md").exists()}
     assert named <= have, named - have
-    assert have - {"faasr-reference"} <= named, have - named  # faasr-reference is the subagent's
+    assert have - {"function-reference"} <= named, have - named  # function-reference is the subagent's
 
 
 def test_no_removed_setup_skill_or_old_claims():
@@ -92,7 +92,8 @@ def test_quick_start_is_short_and_the_readme_has_no_cost_or_time_figures():
     assert ("This command runs the entire pipeline (sketch → outline → reuse → design → code + tests → "
             "bundle → [deploy → monitor, if you choose it at Gate 4] → catalog), stopping at each gate for your "
             "review (see [Gates](#gates))") in flat
-    assert "faasr_output/<workflow>-<run_id>/` in the folder you started in" in flat
+    assert "published in `workflows/<name>-v<N>/` in the folder you started in" in flat
+    assert "faasr_output" not in quick
     link = re.search(r"\]\((\.\./experiments/prompts/e2-mapreduce\.md)\)", quick)
     assert link and (PLUGIN / link.group(1)).resolve().exists()
     assert "The sketch is reconstructed, not the paper's verbatim prompt." in flat
@@ -109,9 +110,14 @@ def test_sketch_not_prompt():
 def test_after_gate_4_matches_the_stage_flow():
     """README's after-Gate-4 text matches the code: invoke → monitor, monitor success → finalize."""
     gates = " ".join(README[README.index("## Gates"):README.index("## Start at a stage")].split())
-    assert ("**approve & deploy** → deploy → after invoke, monitor watches the run → on success, finalize "
-            "(Gate 5).") in gates
+    assert ("**approve & deploy to FaaSr (cloud)** → deploy → after invoke, monitor watches the run → on "
+            "success, finalize (Gate 5).") in gates
+    assert ("**approve & run on Pegasus** → the Pegasus steps (prepare, [copy,] launch, each asked) → monitor "
+            "→ finalize") in gates
     assert "**approve, no deploy** → straight to finalize (Gate 5)." in gates
+    peg_src = (PLUGIN / "scripts" / "pegasus_deploy.py").read_text()
+    assert 'x.update(stage="monitor", begun=None) if name == "launch"' in peg_src  # after launch
+    assert 'x.update(stage="finalize", begun=None)' in (PLUGIN / "scripts" / "pegasus_monitor.py").read_text()
     assert "stops after its stage and prints the next command" in gates
     deploy_src = (PLUGIN / "scripts" / "deploy.py").read_text()
     monitor_src = (PLUGIN / "scripts" / "monitor.py").read_text()

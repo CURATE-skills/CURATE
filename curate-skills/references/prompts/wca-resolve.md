@@ -5,13 +5,16 @@ Adapted from CURATE-prototype `prompts/wca_prompts.py` `WCA_RESOLVE_PROMPT` and
 
 ## Inputs
 
-After `apply-candidates`, run `spec.py prompt-context --run <run> --stage resolve`. It returns
+After `apply-candidates`, run `spec.py prompt-context --session <session> --stage resolve`. It returns
 `workflow_json` (the skeleton with candidates applied — catalog renames done, code omitted),
-`fca_candidates`, `user_models_section`, `context_files_section` and `feedback_section`.
+`fca_candidates`, `user_models_section`, `context_files_section`, `feedback_section` and `today`
+(the date relative phrases are read against).
 
 ## Prompt
 
 The workflow skeleton has been reviewed. Now resolve the concrete data dependencies.
+
+Today is {today}.
 
 Current skeleton:
 {workflow_json}
@@ -41,6 +44,11 @@ Produce a complete WorkflowSpec JSON:
   "data_flow": [
     {"from_node": "fn_a", "to_node": "fn_b", "file": "concrete_filename.csv", "format": "csv", "folder": "workflow_folder_name"}
   ],
+  "resolved_on": "{today}",
+  "date_ranges": [
+    {"name": "winter", "start": "2024-12-01", "end": "2025-02-28", "nodes": ["download_station", "summarize_winter"],
+     "source": "GHCN-Daily station USC00351862", "phrase": "this winter"}
+  ],
   "assumptions": {
     "affects_results": [
       "\"extend that window by 30 days\" -> 30 days added after the end date, baseline only",
@@ -52,6 +60,17 @@ Produce a complete WorkflowSpec JSON:
   }
 }
 ```
+
+Date ranges (the user sees them first among the assumptions at Gate 2): for EVERY step that
+downloads or filters dated data, give the range as explicit ISO dates (both ends inclusive), with
+the steps that use it in `nodes`, the dataset in `source`, and the user's words in `phrase`.
+`name` is a short identifier (`winter`, `baseline`). Read relative phrases ("this winter", "last
+year", "recent") against today ({today}) and set `resolved_on` to it. Choose a range the source
+can already cover: it must end on or before today, and sources often publish weeks or months
+late, so for "this winter" or "this year" prefer the most recent COMPLETE period with data and say
+so in the assumption line. `[]` if no step uses dated data. Write each range into the affected
+nodes' descriptions too, and state there that the step raises if a range has no observed values,
+naming the range and the first and last dates in the data (never an empty or all-missing result).
 
 Assumptions (informational; the user sees them at Gate 2 and changes one by an ordinary change
 request): list EVERY interpretation the design relies on that the user's request did not state
@@ -67,7 +86,7 @@ list what the request states plainly. `[]` only if the request leaves nothing to
 field itself is required.
 
 Rules:
-- Every node MUST have concrete inputs and outputs (S3 file names + formats) — no empty I/O.
+- Every node MUST have concrete inputs and outputs (file names + formats) — no empty I/O.
 - REUSE/catalog candidates run verbatim catalog code: keep their input/output COUNT and
   FORMATS, and keep their existing file names UNLESS an edge to/from an ADAPT node forces a
   rename for consistency (see below).
@@ -84,7 +103,7 @@ Rules:
   the new/adapt neighbor on the other end use that exact name. Catalog I/O names are authoritative;
   the generation agent reconciles neighbors against the real catalog code.
 - User-provided nodes (shown in the "User-provided functions" block) keep their EXACT name and
-  stay in the workflow — the MGA turns the attached code into a FaaSr function. Give them
+  stay in the workflow — the MGA turns the attached code into a plain function. Give them
   concrete inputs/outputs like any node so data flows correctly.
 - A node's NAME must describe what it does NOW. Verbatim-reuse (catalog) nodes keep their exact
   name. *(curate-skills: `merge-resolved` requires the node names to match the candidates
@@ -93,21 +112,40 @@ Rules:
   default folder, use X"), SET the top-level "folder" field to that name AND use it for every
   data_flow entry's "folder" — this is the actual S3 prefix for external inputs and all data. Do NOT
   merely mention the folder in descriptions while leaving "folder" unchanged.
-- dependencies lists ONLY third-party PyPI packages each function needs. NEVER list `faasr` (it is
-  the runtime, always available) or standard-library modules (re, json, os, sys, collections, …).
+- dependencies lists ONLY third-party PyPI packages each function needs. NEVER list a workflow
+  system (`faasr`, `FaaSr_py`, Pegasus — functions never import one) or standard-library modules
+  (re, json, os, sys, collections, …).
   Functions run in minimal headless Linux containers with no display server or GUI/system
   libraries — when a package offers a headless or slim variant, pick it over the full build.
 - PARALLELISM (rank): keep parallel steps as ONE node with "rank": N — never duplicate nodes, and
   do NOT add a separate fan-in node (the successor runs once automatically after all N instances).
   For a ranked node, its per-instance input/output filenames MUST contain a "{rank}" placeholder
-  (e.g. "ranked_func{rank}.json") — each instance fills in its own rank at runtime via
-  faasr_rank(). The single producer feeding a ranked node writes the whole family
+  (e.g. "ranked_func{rank}.json") — at run time each instance is given its own copy, and its
+  rank as params["rank"]. The single producer feeding a ranked node writes the whole family
   (base_1 … base_N), and the single successor after it reads all N. Edges stay simple:
   producer → ranked → successor (one edge each), never producer → ranked_1, producer → ranked_2.
   "{rank}" is the ONLY placeholder ever allowed in a filename — NEVER invent any other
   placeholder. When each instance of a ranked node handles a distinct category (e.g. one
   category per instance), number the files by rank ("result_{rank}.json", rank 1 = first
   category, …) and map rank → category inside the function code.
+- HOW AN INPUT IS READ (optional fields on an input; omit them for the usual case):
+  - `"kind": "folder"` — the step reads WHATEVER files exist whose names start with this name's
+    prefix (the text before "{rank}"), as one directory it lists, instead of a fixed set of
+    files. Use it when the request says to combine "all the …", "whatever … exist", or the
+    number of files is not fixed by the design. Keep the producer's family name, e.g.
+    `{"name": "counts_{rank}.json", "type": "json", "kind": "folder"}`. Without it, a step that is
+    not ranked and reads a "{rank}" file gets the fixed LIST of every copy, which is right when
+    the count is known.
+  - `"read": "all"` — only for a RANKED step that needs EVERY copy of a "{rank}" file (not just
+    its own), e.g. each instance compares its share with all the others. Without it, a ranked
+    step reads only its own copy.
+  - A step that reads "whatever files exist" may find some copies missing, but NEVER design
+    "no files at all" as a valid case with an empty or zero result: no files means the earlier
+    steps failed, and the step must raise. Do not write such a reading as an assumption.
+  - A folder input holds EVERY file whose name starts with its prefix, so no other file in the
+    workflow may start with that prefix (e.g. no `counts_summary.json` next to a
+    `counts_{rank}.json` folder input): name the step's own output differently
+    (`total_counts.json`). The build refuses such a workflow.
 - EXACTLY ONE entry node: `entry` names the single node with no incoming edge. Every OTHER node
   MUST be reachable from `entry` via `edges`. A source/entry node MAY have inputs that no upstream
   node produces — these are EXTERNAL inputs the user places in S3 before the run; they need no
@@ -126,8 +164,8 @@ Rules:
 
 ## Output
 
-Write ONLY the JSON object to `<run>/work/resolved.json`, then run
-`spec.py merge-resolved --run <run> --json <run>/work/resolved.json`. The script restores
+Write ONLY the JSON object to `<session>/work/resolved.json`, then run
+`spec.py merge-resolved --session <session> --json <session>/work/resolved.json`. The script restores
 catalog/cached code and I/O, adds missing trigger edges, drops redundant ones and reports
 `problems`. If any problem has severity `error`, fix `resolved.json` once and re-run
 `merge-resolved`; if errors remain, show them at Gate 2.

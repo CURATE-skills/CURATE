@@ -17,7 +17,8 @@ def fn(name, desc, ins=(), outs=(), code=None, source="new"):
     return FunctionSpec(name=name, description=desc,
                         inputs=[IOSpec(name=i) for i in ins],
                         outputs=[IOSpec(name=o) for o in outs],
-                        code=code if code is not None else f"def {name}(folder):\n    pass\n",
+                        code=code if code is not None else
+                        f"def main(inputs, outputs, params):\n    pass  # {name}\n",
                         source=source)
 
 
@@ -54,8 +55,10 @@ def test_resolution_order(tmp_path, monkeypatch):
 
 
 def test_unset_plugin_setting_is_ignored():
-    for v in ("", "  ", "${user_config.catalog_dir}"):
+    for v in ("", "  "):
         assert catalog.resolve_catalog_dir(None, None, v)[1] == "default"
+    assert catalog.resolve_catalog_dir(None, None, "${user_config.catalog_dir}")[1] == \
+        "default (plugin setting not filled in)"
 
 
 # ── BM25 search ──
@@ -84,7 +87,7 @@ def test_search_nodes_cli(tmp_path, capsys):
     run.mkdir()
     spec = WorkflowSpec(name="wc", nodes=[fn("reduce_counts", "sum grouped counts", code="")])
     (run / "state.json").write_text(json.dumps({"skeleton_draft": {"spec": json.loads(spec.model_dump_json())}}))
-    assert catalog.main(["search-nodes", "--run", str(run), "--catalog-dir", str(tmp_path / "cat")]) == 0
+    assert catalog.main(["search-nodes", "--session", str(run), "--catalog-dir", str(tmp_path / "cat")]) == 0
     out = json.loads(capsys.readouterr().out)
     hit = out["nodes"]["reduce_counts"]["hits"][0]
     assert hit["name"] == "reduce_counts" and hit["line"].startswith(f"[{hit['id']}] reduce_counts:")
@@ -134,16 +137,91 @@ def test_only_verified_requires_run(tmp_path, capsys):
                          "--catalog-dir", str(tmp_path / "c")]) == 2
 
 
-def test_save_workflow_upserts_by_name(tmp_path):
+def _e2():
+    import json as _json
+    from curate_models import WorkflowSpec
+    return WorkflowSpec.model_validate(_json.loads(
+        (Path(__file__).parent / "fixtures" / "e2-stages" / "spec-with-code.json").read_text()))
+
+
+def test_save_workflow_stores_the_published_version_never_its_own(tmp_path):
     cat = catalog.Catalog(tmp_path)
-    first = catalog.save_workflow(cat, _spec())
+    e2 = _e2()
+    assert catalog.save_workflow(cat, e2)["ok"] is False  # no published version: nothing is numbered here
+    first = catalog.save_workflow(cat, e2, workflow_id="mapreduce-word-count-v1")
+    assert first["ok"] and first["stored"] and first["version"] == 1
+    assert (tmp_path / "workflows" / "mapreduce-word-count-v1.json").is_file()
     wf = cat.workflows[first["id"]]
     wf.usage_count = 4
     cat.save_workflow(wf)
-    second = catalog.save_workflow(catalog.Catalog(tmp_path), _spec())
-    assert second == {"ok": True, "id": first["id"], "updated": True}
-    assert catalog.Catalog(tmp_path).workflows[first["id"]].usage_count == 4
+    again = catalog.save_workflow(catalog.Catalog(tmp_path), e2, workflow_id="mapreduce-word-count-v1")
+    assert again["ok"] and again["stored"] is False and again["already_in_catalog"]
+    changed = e2.model_copy(deep=True)
+    changed.nodes[2].code += "\n# changed\n"
+    clash = catalog.save_workflow(catalog.Catalog(tmp_path), changed, workflow_id="mapreduce-word-count-v1")
+    assert clash["ok"] is False and "never updated" in clash["error"]
+    second = catalog.save_workflow(catalog.Catalog(tmp_path), e2, workflow_id="mapreduce-word-count-v2")
+    assert second["stored"] and second["duplicates"] == ["mapreduce-word-count-v1"]
+    reloaded = catalog.Catalog(tmp_path)
+    assert reloaded.workflows[first["id"]].usage_count == 4
+    assert reloaded.workflow_by_name(e2.name).workflow_id == "mapreduce-word-count-v2"
 
+
+def _approved_run(tmp_path, name, spec, on_duplicate=None, new_version_of=None, catalog_dir=None):
+    """A session at Gate 4 with a draft, approved through spec.publish_version (what Gate 4
+    approval does); returns the run folder with state.json written."""
+    import emit
+    import spec as S
+    project = tmp_path / "project"
+    run = project / ".curate" / "runs" / name
+    run.mkdir(parents=True)
+    s = {"run_id": name, "project_dir": str(project), "catalog_dir": str(catalog_dir or tmp_path / "cat"),
+         "spec": json.loads(spec.model_dump_json()), "draft_dir": emit.write_draft(spec, run)["dir"]}
+    if new_version_of:  # what spec.py set-name NAME --new-version records
+        s.update(workflow_name=new_version_of, workflow_lineage={"new_version_of": new_version_of})
+    s.update(S.publish_version(s, run, on_duplicate))
+    (run / "state.json").write_text(json.dumps(s))
+    return run, s
+
+
+def test_publishing_then_saving_gives_the_same_versions(tmp_path, capsys):
+    """The catalog entry and the version folder always carry the same workflow ID and version, also
+    when the user drops a duplicate at Gate 4 (the existing version is used and saved, not a new one)."""
+    import spec as S
+    cat_dir = tmp_path / "cat"
+    run1, s1 = _approved_run(tmp_path, "r1", _e2())
+    assert s1["workflow_id"] == "mapreduce-word-count-v1" and Path(s1["version_dir"]).is_dir()
+    assert catalog.main(["save-workflow", "--session", str(run1), "--catalog-dir", str(cat_dir)]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert (saved["workflow_id"], saved["version"]) == (s1["workflow_id"], s1["workflow_version"])
+    # an identical generation: Gate 4 asks; dropping it reuses v1, and saving stores nothing new
+    with pytest.raises(S.InputError, match="already used"):  # a taken name with no lineage: ask first
+        _approved_run(tmp_path, "r2a", _e2())
+    with pytest.raises(S.InputError, match="identical to mapreduce-word-count-v1"):
+        _approved_run(tmp_path, "r2", _e2(), new_version_of="mapreduce-word-count")
+    run3, s3 = _approved_run(tmp_path, "r3", _e2(), on_duplicate="drop", new_version_of="mapreduce-word-count")
+    assert s3["workflow_id"] == "mapreduce-word-count-v1" and s3["version_reused"]
+    assert not (Path(s1["version_dir"]).parent / "mapreduce-word-count-v2").exists()
+    assert catalog.main(["save-workflow", "--session", str(run3), "--catalog-dir", str(cat_dir)]) == 0
+    dropped = json.loads(capsys.readouterr().out)
+    assert dropped["workflow_id"] == "mapreduce-word-count-v1" and dropped["stored"] is False
+    # keeping it makes v2, in the project and then in the catalog
+    run4, s4 = _approved_run(tmp_path, "r4", _e2(), on_duplicate="keep", new_version_of="mapreduce-word-count")
+    assert s4["workflow_id"] == "mapreduce-word-count-v2"
+    assert catalog.main(["save-workflow", "--session", str(run4), "--catalog-dir", str(cat_dir)]) == 0
+    kept = json.loads(capsys.readouterr().out)
+    assert (kept["workflow_id"], kept["version"], kept["stored"]) == ("mapreduce-word-count-v2", 2, True)
+    # a version already in the catalog counts when numbering the next one (also from another project)
+    other = tmp_path / "other"
+    other.mkdir()
+    changed = _e2()
+    changed.nodes[2].code += "\n# changed\n"
+    run5, s5 = _approved_run(other, "r5", changed)
+    assert s5["workflow_id"] == "mapreduce-word-count-v1"  # its own catalog is empty
+    import ids
+    plan = ids.plan_publish(ids.draft_dir(run5), "mapreduce-word-count", other / "project",
+                            catalog=catalog.Catalog(cat_dir))
+    assert plan["workflow_id"] == "mapreduce-word-count-v3"
 
 def test_increment_usage_cli(tmp_path, capsys):
     cat = seeded(tmp_path)
@@ -193,7 +271,7 @@ def test_import_dedupe_code(tmp_path):
 
 def test_export_import_round_trip(tmp_path):
     src = seeded(tmp_path / "src")
-    catalog.save_workflow(src, _spec())
+    catalog.save_workflow(src, _spec(), workflow_id="word-count-v1")
     some = list(src.functions)[:2]
     res = catalog.export_entries(src, tmp_path / "out", some)
     assert res["ok"] and res["exported"] == some
@@ -226,7 +304,7 @@ def test_dry_run_writes_nothing(tmp_path):
     assert res["dry_run"] and [s["name"] for s in res["stored"]] == ["split_words", "map_words"]
     assert all(s["id"] is None for s in res["stored"]) and not (tmp_path / "c").exists()
     wf = catalog.save_workflow(cat, _spec(), dry_run=True)
-    assert wf == {"ok": True, "dry_run": True, "id": None, "updated": False}
+    assert wf["ok"] and wf["dry_run"] and wf["workflow_id"] is None  # nothing published, nothing numbered
     assert not (tmp_path / "c").exists()
 
 
@@ -240,6 +318,9 @@ def test_e2_seed_catalog_is_complete():
     assert all(e.function_spec.code and e.provenance == "workflow:mapreduce_word_count"
                for e in cat.functions.values())
     assert [w.workflow_spec.name for w in cat.workflows.values()] == ["mapreduce_word_count"]
+    from plain_contract import is_plain  # the seed catalog is migrated: plain code only
+    assert all(is_plain(e.function_spec.code) for e in cat.functions.values())
+    assert all(is_plain(n.code) for w in cat.workflows.values() for n in w.workflow_spec.nodes)
 
 
 @pytest.mark.parametrize("query,expected,top", [
@@ -293,3 +374,62 @@ def test_curate_catalog_skill_commands_run_as_documented(tmp_path):
     bad = subprocess.run(["sh", "-c", f'"{sys.executable}" "{plugin}/scripts/catalog.py"{suffix} where'],
                          capture_output=True, text=True)
     assert bad.returncode == 2
+
+
+def test_only_plain_code_is_saved(tmp_path):
+    cat = catalog.Catalog(tmp_path / "cat")
+    old = fn("split_words", "split", code="def split_words(folder, output1):\n    faasr_log('x')\n")
+    spec = WorkflowSpec(name="wc", nodes=[old, fn("map_words", "map")])
+    res = catalog.save_functions(cat, spec, {}, only_verified=False)
+    assert [s["name"] for s in res["stored"]] == ["map_words"]
+    assert res["skipped"][0]["name"] == "split_words" and "not a plain function" in res["skipped"][0]["reason"]
+    res = catalog.save_workflow(cat, spec)
+    assert res["ok"] is False and "split_words are not plain functions" in res["error"]
+    assert catalog.Catalog(tmp_path / "cat").workflows == {}
+
+
+@pytest.mark.parametrize("stored_folder", [True, False], ids=["catalog-folder", "rebuilt-from-spec"])
+def test_dropping_a_duplicate_only_in_the_catalog_copies_that_version(tmp_path, capsys, stored_folder):
+    """Gate 4's "drop the new one" when the identical version is only in the global catalog: that
+    version (workflow.yml, inputs.yml, functions/; not runs/) is copied into this project with the same
+    ID, read-only, checked against the catalog's content hash."""
+    import ids
+    cat_dir = tmp_path / "cat"
+    run1, s1 = _approved_run(tmp_path / "a", "r1", _e2())
+    if stored_folder:
+        (Path(s1["version_dir"]) / "runs" / "x").mkdir(parents=True)
+        assert catalog.main(["save-workflow", "--session", str(run1), "--catalog-dir", str(cat_dir)]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert Path(out["version_folder"]) == cat_dir / "versions" / "mapreduce-word-count-v1"
+        assert not (cat_dir / "versions" / "mapreduce-word-count-v1" / "runs").exists()
+    else:  # an entry saved without its folder: rebuilt from the stored spec
+        catalog.save_workflow(catalog.Catalog(cat_dir), _e2(), workflow_id="mapreduce-word-count-v1")
+        assert not (cat_dir / "versions").exists()
+    # another project, same global catalog: an identical generation, dropped
+    other = tmp_path / "b"
+    run2, s2 = _approved_run(other, "r2", _e2(), on_duplicate="drop", new_version_of="mapreduce-word-count",
+                             catalog_dir=cat_dir)
+    vdir = Path(s2["version_dir"])
+    assert s2["workflow_id"] == "mapreduce-word-count-v1" and s2["version_reused"]
+    assert vdir == other / "project" / "workflows" / "mapreduce-word-count-v1"
+    # the version as published, with the approved.json it carries (when the catalog kept its folder)
+    assert sorted(p.name for p in vdir.iterdir()) == \
+        (["approved.json"] if stored_folder else []) + ["functions", "inputs.yml", "workflow.yml"]
+    assert not (vdir / "functions" / "map.py").stat().st_mode & 0o222
+    assert ids.draft_content_hash(vdir) == s1["workflow_content_hash"]
+    assert s2["version_hash"] == ids.version_hash(vdir)
+
+
+def test_a_tampered_catalog_copy_is_not_used(tmp_path, capsys):
+    import spec as S
+    cat_dir = tmp_path / "cat"
+    run1, _ = _approved_run(tmp_path / "a", "r1", _e2())
+    assert catalog.main(["save-workflow", "--session", str(run1), "--catalog-dir", str(cat_dir)]) == 0
+    capsys.readouterr()
+    f = cat_dir / "versions" / "mapreduce-word-count-v1" / "functions" / "map.py"
+    f.chmod(0o644)
+    f.write_text(f.read_text() + "\n# tampered\n")
+    with pytest.raises(S.InputError, match="does not match its content hash"):
+        _approved_run(tmp_path / "b", "r2", _e2(), on_duplicate="drop", new_version_of="mapreduce-word-count",
+                      catalog_dir=cat_dir)
+    assert not (tmp_path / "b" / "project" / "workflows" / "mapreduce-word-count-v1").exists()

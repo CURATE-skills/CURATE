@@ -4,8 +4,20 @@ Paths below are relative to `<plugin>`; `spec.py …`, `deploy.py …` are the s
 
 Run scripts in the plain form `uv run --quiet <plugin>/scripts/<script>.py …`: no variable assignments, no `&&` chains, no subshells.
 
+`<run>` is the run's `<workflow-id>/<run-id>`: for a session that reached this stage, `spec.py status
+--session <session>` shows it as `reference`; a run started with `--start-at deploy` is its own. Every
+command below takes it as `--run <run>` (spec.py too: it acts on the session the run belongs to).
+
 Precondition: `spec.py begin --run <run> --stage deploy` returned `ok` (Gate 4 was approved with
-**Approve & deploy**, and the bundle's hash was recorded then).
+**Approve & deploy to FaaSr (cloud)**, and the bundle was built then from the published version,
+into `<project>/workflows/<workflow-id>/runs/<run-id>/bundle/` (under `.curate/workflows/` for a
+version published there before the current layout) with its `manifest.json`;
+every step checks that the bundle comes from the approved version and has not changed since. A run
+approved before workflow versions is refused, with what to do: start a new run from it at emit).
+
+**Pegasus runs:** if `spec.py status --run <run>` shows `deploy_choice` `pegasus`, this file does
+not apply (and `deploy.py` refuses the run): follow `<plugin>/references/stages/deploy-pegasus.md`
+instead.
 
 Deploying writes to the user's GitHub repo and starts a workflow on their account. **Each of the
 four steps is the user's decision, asked right before it runs.** A yes to one step is never a yes
@@ -38,36 +50,31 @@ header `Permission`, options **Yes** / **No**:
 
 Never edit a settings file yourself.
 
-## 0. Invoke only (reuse an identical existing deployment)
+## 0. One deployment per version
 
-`deploy.py status --run <run>`. If `reuse_possible` names a run (this run was started with
-`--start-at deploy --from-run` from a run that deployed the same bundle), the deployment may
-already be in the repo:
-1. `deploy.py reuse --run <run>` **without** `--confirmed`. It writes nothing. It checks that
-   every deployed file is byte-identical to what this run would deploy (function files, the
-   deploy copy of workflow.json, and the Actions files regenerated with CURATE's generator).
-2. Print its `preflight_summary` exactly — what this run uses on GitHub and in S3, one line each
-   (the comparison with the approved bundle runs silently; its full table is in the run's deploy
-   folder) — then tell the user the `plan`: the reused run, the identical files,
-   and that the new invocation rewrites the deployment's earlier outputs in the S3 paths listed.
-   If it returned `problems` instead, show them exactly and stop (step 4); nothing is reused.
-3. Ask with AskUserQuestion — question `Invoke only: start <deploy_name> again (nothing is
-   written to GitHub)?`, header `Invoke`, options **Yes, invoke** and **Stop here**.
-4. Only after **Yes, invoke** in the user's answer just now: `deploy.py reuse --run <run>
-   --confirmed`. It records publish, upload and register as reused (byte-identical) and runs the
-   invoke step. Then continue at 2.5 (the result) below.
-
-Otherwise go on with the preflight.
+A version is deployed once, named after its workflow id (plus `CURATE_DEPLOY_NAME_SUFFIX` if set):
+its function files and Actions files, with a marker `workflows/<name>/deployment.json` saying which
+version it is. Each run adds only its own payload `workflows/<name>/<run-id>.json` and S3 folder
+`<name>/<run-id>/`. When the repo already has this version's deployment, byte-identical, publish and
+register reuse it and write nothing (the preflight says so; their plan says "nothing is written").
+Each step is still asked, as below.
 
 ## 1. Preflight (read-only)
 
 `deploy.py preflight --run <run>`. **Print its `summary` exactly as a message** (the user does not
 see tool results; never re-format it). It says the deploy name, then every file it writes on
-GitHub and the S3 folders the run writes, one line each with its state. The comparison of the
+GitHub (the version's deployment, and this run's payload) and the S3 folders the run writes, one
+line each with its state. The comparison of the
 deploy copy with the approved bundle runs silently: only a field outside the allowed changes
 (placeholders, the deploy name, per-deployment paths) shows, as a problem. The full comparison is
 in the run's `deploy/preflight-diff.md`; show it only if the user asks.
 If `ok` is false: say the deploy cannot start, list the `problems` exactly, and stop (step 4).
+Two of them name their own way out:
+- **the deployment was made from another version**: the problem lists the ways out (teardown from
+  the project that made it, update-deployment if it really is this version, or a suffix). Tell the
+  user; do nothing yourself.
+- **the deployment is this version but its files differ** (edited or missing in the repo): offer to
+  re-push them with section 6. Only after the user's yes there, run the preflight again.
 
 ## 2. The four steps
 
@@ -104,11 +111,22 @@ CURATE's files and paths not in this run's deploy log stay refused.
 
 ## 4. Stopping
 
-`spec.py set-stage --run <run> --stage stopped`; tell the user its `resume_command` and that
-`/curate-skills:curate-deploy --run <run_id>` continues with the next unfinished step (the
+`spec.py set-stage --run <run> --stage stopped`; print its `stop_message` exactly (`/curate
+--resume` first; the curate-deploy command after it continues with the next unfinished step, the
 finished ones are recorded and skipped). Nothing is undone.
 
 ## 5. Done
 
 Finish as `<plugin>/references/gates.md` "After the gate decision" says; `spec.py next` names
 `curate-monitor`.
+
+## 6. Re-pushing a version's deployment (only when the preflight said its files differ)
+
+Ask with AskUserQuestion — question `The deployment of <workflow-id> in the repo differs from the
+version. Re-push its files?`, header `Update`, options **Re-push the version's files** / **Stop here**.
+Only after the first: `deploy.py update-deployment --workflow <workflow-id>` **without**
+`--confirmed` (it checks every function's `main()` against the version, compares each file, writes
+nothing); show its `plan` (`what`, `paths`) or its `problems` exactly. Then ask once more —
+question `Re-push <n> file(s) to <repo>?`, header `Update`, options **Yes, re-push** / **Stop here** —
+and only after **Yes, re-push**: the same command with `--confirmed`. Print its `message` and go back
+to 1 (preflight). It never touches run payloads or S3, and refuses a deployment of another version.

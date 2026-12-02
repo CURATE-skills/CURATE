@@ -1,6 +1,6 @@
 # /// script
 # requires-python = "==3.13.*"
-# dependencies = ["pydantic==2.11.7", "rank-bm25==0.2.2"]
+# dependencies = ["pydantic==2.11.7", "rank-bm25==0.2.2", "boto3==1.37.11", "cwl-utils==0.47", "pyyaml==6.0.2", "pegasus-wms.api==5.1.3"]
 # ///
 # Copyright (c) 2026 Nolan Cutler. MIT License; see NOTICE.
 # Partly derived from CURATE-prototype src/faasr_agents/agents/wca.py,
@@ -17,7 +17,6 @@ exit 0 ok, 1 check failed / needs attention, 2 bad input.
   spec.py init --request-file F [--user-model P]... [--context-file P]...
                [--catalog-dir D] [--config-catalog-dir D]
                [--mga-retries N] [--config-mga-retries N]
-               [--stubtest-mode strict|parity] [--config-stubtest-mode M]
                [--project-dir D]
   spec.py runs [--project-dir D]
   spec.py preflight
@@ -65,6 +64,7 @@ import catalog as catalog_mod
 from curate_models import (
     ContextFile,
     DataFlowEdge,
+    DateRange,
     FunctionSpec,
     IOSpec,
     UserModel,
@@ -73,8 +73,9 @@ from curate_models import (
     clean_dependencies,
 )
 from emit import external_inputs
-from runstate import node_basis, obj_hash, run_lock, spec_hash, write_json_atomic
-from deploy import tree_hash
+from plain_contract import is_plain
+import runstate
+from runstate import node_basis, obj_hash, spec_hash
 
 SCHEMA_VERSION = 2
 DEFAULT_MGA_RETRIES = 3
@@ -122,11 +123,11 @@ EXISTING_CODE_OPTIONS = {
 
 # ── state I/O ────────────────────────────────────────────────────────────────
 
-def load_state(run: str | Path) -> dict:
-    path = Path(run) / "state.json"
+def load_state(session: str | Path) -> dict:
+    path = Path(session) / "state.json"
     if not path.exists():
-        raise InputError(f"{path} not found — is --run a run directory?")
-    state = json.loads(path.read_text())
+        raise InputError(f"{path} not found — is --run a session (or run) folder or id?")
+    state = runstate.load(session)  # a session's current execution records included
     if state.get("schema_version", 1) < SCHEMA_VERSION:
         raise InputError(f"{path} was made by curate-skills v1 (schema_version "
                          f"{state.get('schema_version', 1)}); continue it with the v1 plugin "
@@ -134,8 +135,8 @@ def load_state(run: str | Path) -> dict:
     return state
 
 
-def save_state(run: str | Path, state: dict) -> None:
-    write_json_atomic(Path(run) / "state.json", state)
+def save_state(session: str | Path, state: dict) -> None:
+    runstate.save(session, state)
 
 
 def spec_of(data: Optional[dict]) -> Optional[WorkflowSpec]:
@@ -160,8 +161,8 @@ def _now() -> str:
     return _dt.datetime.now().isoformat(timespec="seconds")
 
 
-def snapshot_history(run: Path, state: dict, label: str) -> None:
-    hist = run / "history"
+def snapshot_history(session: Path, state: dict, label: str) -> None:
+    hist = session / "history"
     hist.mkdir(exist_ok=True)
     n = len(list(hist.glob("*.json"))) + 1
     (hist / f"{n:03d}-{label}.json").write_text(json.dumps(state, indent=2) + "\n")
@@ -169,19 +170,15 @@ def snapshot_history(run: Path, state: dict, label: str) -> None:
 
 # ── settings resolution (flag > env > plugin setting > default) ─────────────
 
-def _usable(value) -> bool:
-    return value is not None and str(value).strip() != "" and "${" not in str(value)
-
-
 def resolve_setting(flag, env_var: str, config, default, cast):
-    for value, source in ((flag, "flag"), (os.environ.get(env_var), env_var),
-                          (config, "plugin setting")):
-        if _usable(value):
-            try:
-                return cast(str(value).strip()), source
-            except ValueError as e:
-                raise InputError(f"bad value {value!r} from {source}: {e}") from e
-    return default, "default"
+    """flag > env_var > plugin setting > default (settings.resolve; a placeholder the skill passed
+    unfilled is not a value)."""
+    import settings
+    key = next((k for k, v in settings.ENV.items() if v == env_var), env_var)
+    try:
+        return settings.resolve(flag, key, config, default, cast, env_var=env_var)
+    except ValueError as e:
+        raise InputError(str(e)) from e
 
 
 def _retries(v: str) -> int:
@@ -189,6 +186,21 @@ def _retries(v: str) -> int:
     if n < 0:
         raise ValueError("must be >= 0")
     return n
+
+
+def stubtest_mode() -> tuple[str, str]:
+    """strict, unless a developer sets CURATE_STUBTEST_MODE=parity (the original CURATE's
+    behaviour, kept for comparisons). Not a user setting: no flag, no plugin setting."""
+    try:
+        return resolve_setting(None, "CURATE_STUBTEST_MODE", None, DEFAULT_STUBTEST_MODE, _mode)
+    except InputError as e:
+        raise InputError(f"CURATE_STUBTEST_MODE: {e}") from e
+
+
+def shown_settings(settings: dict) -> dict:
+    """The settings to tell the user: the stub-test mode only when it is not the default."""
+    return {k: v for k, v in settings.items()
+            if k != "stubtest_mode" or v.get("value") != DEFAULT_STUBTEST_MODE}
 
 
 def _mode(v: str) -> str:
@@ -245,24 +257,21 @@ def _new_run(args, request: str, run_id_hint: str = "") -> tuple[Path, dict, dic
         args.catalog_dir, None, args.config_catalog_dir)
     retries, retries_source = resolve_setting(
         args.mga_retries, "CURATE_MGA_RETRIES", args.config_mga_retries, DEFAULT_MGA_RETRIES, _retries)
-    mode, mode_source = resolve_setting(
-        args.stubtest_mode, "CURATE_STUBTEST_MODE", args.config_stubtest_mode,
-        DEFAULT_STUBTEST_MODE, _mode)
+    mode, mode_source = stubtest_mode()
 
-    words = re.findall(r"[a-zA-Z0-9]+", (run_id_hint or request).lower())[:4]
-    run_id = _dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + ("-".join(words) or "run")
-    base_id, n = run_id, 2
-    while (project / ".curate" / "runs" / run_id).exists():
-        run_id, n = f"{base_id}-{n}", n + 1
-    run = project / ".curate" / "runs" / run_id
-    (run / "work").mkdir(parents=True)
+    import ids  # run IDs are YYYYMMDD-HHMMSS-<4 hex> (CWL IR brief, "Workflow and run IDs")
+    run_id = ids.new_run_id()
+    while ids.session_dir(project, run_id) or (ids.sessions_root(project) / run_id).exists():
+        run_id = ids.new_run_id()
+    session = ids.sessions_root(project) / run_id
+    (session / "work").mkdir(parents=True)
 
     state = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "created": _now(),
         "project_dir": str(project),
-        "run_dir": str(run),
+        "run_dir": str(session),
         "catalog_dir": str(catalog_dir),
         "mga_max_retries": retries,
         "stubtest_mode": mode,
@@ -287,17 +296,20 @@ def _new_run(args, request: str, run_id_hint: str = "") -> tuple[Path, dict, dic
         "repairs": [],
         "mga": {},
         "validation": None,
-        "bundle_dir": None,
+        "draft_dir": None,
+        "workflow_name": None,
+        "workflow_lineage": None,
         "history": [],
         "stopped_from": None,
         "begun": None,
     }
-    save_state(run, state)
-    return run, state, {"ok": True, "run": str(run), "run_id": run_id,
-            "settings": {
+    save_state(session, state)
+    # "session"/"session_id"; "run"/"run_id" are their old names, kept for old callers
+    return session, state, {"ok": True, "session": str(session), "session_id": run_id, "run": str(session), "run_id": run_id,
+            "settings": shown_settings({
                 "catalog_dir": {"value": str(catalog_dir), "source": catalog_source},
                 "mga_max_retries": {"value": retries, "source": retries_source},
-                "stubtest_mode": {"value": mode, "source": mode_source}},
+                "stubtest_mode": {"value": mode, "source": mode_source}}),
             "user_models": [m.name for m in user_models],
             "context_files": [c.name for c in context_files]}
 
@@ -330,30 +342,65 @@ def preflight_error() -> str:
 
 
 def cmd_runs(args) -> dict:
-    root = Path(args.project_dir or ".").resolve() / ".curate" / "runs"
-    runs = []
-    for sp in sorted(root.glob("*/state.json")) if root.is_dir() else []:
+    """This project's /curate sessions (.curate/sessions/, and .curate/runs/ from before) and its runs
+    (executions: workflows/<workflow-id>/runs/<run-id>/, and .curate/workflows/ from before)."""
+    import ids
+    project = Path(args.project_dir or ".").resolve()
+    sessions = []
+    for d in ids.session_dirs(project):
         try:
-            s = json.loads(sp.read_text())
-        except json.JSONDecodeError:
+            s = json.loads((d / "state.json").read_text())
+        except (OSError, ValueError):
             continue
-        runs.append({"run": str(sp.parent), "run_id": s.get("run_id"), "stage": s.get("stage"),
-                     "iteration": s.get("iteration"),
-                     "workflow": (s.get("spec") or (s.get("skeleton_draft") or {}).get("spec") or {}).get("name"),
-                     "request": (s.get("user_request") or "")[:80]})
-    return {"ok": True, "runs": runs}
+        sessions.append({"session": str(d), "session_id": s.get("run_id"), "stage": s.get("stage"),
+                         "iteration": s.get("iteration"),
+                         "workflow": (s.get("spec") or (s.get("skeleton_draft") or {}).get("spec") or {}).get("name"),
+                         "request": (s.get("user_request") or "")[:80],
+                         # its current run, if that run keeps its own state; a session from before holds
+                         # its run's records itself, and run commands name it by its session id
+                         "run": runstate.current_run(s),
+                         "deploy": None if runstate.current_run(s) else _faasr_deploy(s, s.get("run_id"))})
+    runs = []
+    for d in ids.execution_dirs(project):
+        try:
+            s = json.loads((d / "state.json").read_text())
+        except (OSError, ValueError):
+            continue
+        ses = (s.get("session") or {}).get("session_id")
+        runs.append({"run": str(d), "reference": s.get("reference"), "run_id": s.get("run_id"),
+                     "workflow_id": s.get("workflow_id"), "target": (s.get("execution") or {}).get("target"),
+                     "session": ses, "stage": s.get("stage") if not ses else f"(through session {ses})",
+                     "result": (s.get("monitor") or {}).get("result"),
+                     "deploy": _faasr_deploy(s, s.get("reference") or s.get("run_id"))})
+    return {"ok": True, "sessions": sessions, "runs": runs}
+
+
+def _faasr_deploy(s: dict, ref: str | None) -> dict | None:
+    """A run's FaaSr deployment, for listings: its name, whether it was invoked, when it was torn down
+    (None if not), and the --run that deploy.py teardown takes for it (None once torn down). None
+    when the run has no FaaSr deploy step done (a Pegasus run, or one that never deployed)."""
+    dep = s.get("deploy") or {}
+    steps = dep.get("steps") or {}
+    if not any((steps.get(x) or {}).get("ok") for x in ("publish", "upload", "register", "invoke")):
+        return None
+    gone = (dep.get("teardown") or {}).get("ts")
+    return {"name": dep.get("deploy_name"), "invoked": bool((steps.get("invoke") or {}).get("ok")),
+            "torn_down": gone, "teardown_run": None if gone else ref}
 
 
 def cmd_status(args) -> dict:
-    s = load_state(args.run)
+    s = load_state(args.session)
     spec = spec_of(s.get("spec"))
-    return {"ok": True, "run_id": s["run_id"], "stage": s["stage"], "iteration": s["iteration"],
-            "max_iterations": s["max_iterations"], "catalog_dir": s["catalog_dir"],
-            "mga_max_retries": s["mga_max_retries"], "stubtest_mode": s["stubtest_mode"],
+    return {"ok": True, "run_id": s["run_id"], "kind": "execution" if runstate.is_execution(s) else "generation",
+            "reference": s.get("reference") or (s.get("execution") or {}).get("reference"),
+            "stage": s["stage"], "iteration": s.get("iteration"),
+            "max_iterations": s.get("max_iterations"), "catalog_dir": s.get("catalog_dir"),
+            "mga_max_retries": s.get("mga_max_retries"), "stubtest_mode": s.get("stubtest_mode"),
             "workflow": spec.name if spec else None,
             "nodes": [n.name for n in spec.nodes] if spec else [],
             "mga": {k: v.get("status") for k, v in (s.get("mga") or {}).items()},
-            "bundle_dir": s.get("bundle_dir"), "validation": s.get("validation"),
+            "draft_dir": s.get("draft_dir"), "workflow_id": s.get("workflow_id"), "validation": s.get("validation"),
+            "deploy_choice": s.get("deploy_choice"),
             "auto_emit_retries": auto_emit_retries(s), "next_skill": next_skill(s),
             "stopped_from": s.get("stopped_from"),
             **(resume_commands(s) if s["stage"] == "stopped" else {})}
@@ -402,7 +449,7 @@ def user_models_section(models: list[dict]) -> str:
     lines = [f"  - {m['name']}: {(m.get('description') or '(user-provided script/function)').strip()[:120]}"
              for m in models]
     return ("User-provided functions (guaranteed steps — each MUST be a node with this EXACT "
-            "snake_case name; the MGA will turn the attached code into a FaaSr function):\n"
+            "snake_case name; the MGA will turn the attached code into a plain function):\n"
             + "\n".join(lines) + "\n")
 
 
@@ -430,7 +477,7 @@ def candidates_text(summary: list[dict]) -> str:
 
 
 def cmd_prompt_context(args) -> dict:
-    s = load_state(args.run)
+    s = load_state(args.session)
     if args.stage == "skeleton":
         draft = s.get("skeleton_draft") or {}
         existing = spec_of(s.get("spec"))
@@ -487,6 +534,7 @@ def cmd_prompt_context(args) -> dict:
         raise InputError("no candidates applied yet (run apply-candidates)")
     acc = accumulated_feedback(s, include_code_feedback=True)
     return {"ok": True, "stage": "resolve",
+            "today": _dt.date.today().isoformat(),  # what relative phrases ("this winter") are read against
             "workflow_json": _strip_code(enriched),
             "fca_candidates": candidates_text(s["candidates"]),
             "feedback_section": (f"Standing change requests (honor ALL — later items override earlier "
@@ -521,6 +569,17 @@ def split_assumptions(raw) -> tuple[list[str], list[str]]:
     return [a for a in lines if a not in pres], pres
 
 
+def _iospec(node: str, item) -> IOSpec:
+    if not isinstance(item, dict):
+        return IOSpec(name=str(item))
+    try:
+        return IOSpec(**item)
+    except ValidationError as e:
+        bad = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+        raise InputError(f"step {node}, file {item.get('name')!r}: {bad} "
+                         "(kind is file or folder; read is own or all)") from None
+
+
 def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
     if not isinstance(data, dict):
         raise InputError("expected a JSON object")
@@ -531,8 +590,8 @@ def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
         if skeleton:
             inputs, outputs, deps, secrets = [], [], [], []
         else:
-            inputs = [IOSpec(**i) if isinstance(i, dict) else IOSpec(name=str(i)) for i in n.get("inputs", [])]
-            outputs = [IOSpec(**o) if isinstance(o, dict) else IOSpec(name=str(o)) for o in n.get("outputs", [])]
+            inputs = [_iospec(n["name"], i) for i in n.get("inputs", [])]
+            outputs = [_iospec(n["name"], o) for o in n.get("outputs", [])]
             deps = n.get("dependencies", [])
             secrets = n.get("secrets", [])
         nodes.append(FunctionSpec(
@@ -556,10 +615,18 @@ def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
         raise InputError(f"edges reference unknown nodes: {unknown}")
     data_flow = [DataFlowEdge(**df) for df in data.get("data_flow", [])]
     results, presentation = split_assumptions(data.get("assumptions"))
+    ranges = data.get("date_ranges") or []
+    if not isinstance(ranges, list) or not all(isinstance(r, dict) for r in ranges):
+        raise InputError('"date_ranges" must be a list of {"name", "start", "end", "nodes", "source", "phrase"}')
+    try:
+        date_ranges = [DateRange(**{k: v for k, v in r.items() if k in DateRange.model_fields}) for r in ranges]
+    except ValidationError as e:
+        raise InputError(f"a date range is not valid: {e}") from e
     return WorkflowSpec(
         name=data.get("name", "workflow"), description=data.get("description", ""),
         nodes=nodes, edges=edges, data_flow=data_flow, assumptions=results,
         presentation_assumptions=presentation,
+        date_ranges=date_ranges, resolved_on=data.get("resolved_on") or None,
         entry=data.get("entry") or nodes[0].name,
         folder=data.get("folder", "workflow_data"),
         compute_target=data.get("compute_target", "GH"),
@@ -712,8 +779,8 @@ def ancestors(spec: WorkflowSpec, node: str) -> list[str]:
 # ── skeleton / gate 1 ────────────────────────────────────────────────────────
 
 def cmd_skeleton(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     draft = s.get("skeleton_draft") or {}
     last_good = draft.get("last_good")
     raw_path = Path(args.json)
@@ -727,12 +794,12 @@ def cmd_skeleton(args) -> dict:
         s["skeleton_draft"] = {"spec": last_good, "last_good": last_good, "raw": raw,
                                "parse_error": msg, "refinement": None}
         s["stage"] = "gate1" if last_good else "skeleton"
-        save_state(run, s)
+        save_state(session, s)
         return {"ok": False, "error": msg, "kept_previous": bool(last_good)}
     d = dump(spec)
     s["skeleton_draft"] = {"spec": d, "last_good": d, "raw": raw, "parse_error": None, "refinement": None}
     s["stage"] = "gate1"
-    save_state(run, s)
+    save_state(session, s)
     return {"ok": True, "nodes": [n.name for n in spec.nodes], "repairs": log}
 
 
@@ -744,8 +811,9 @@ def _coerce_iospecs(raw) -> Optional[list[IOSpec]]:
     out = []
     for item in raw:
         if isinstance(item, dict) and item.get("name"):
+            extra = {k: item[k] for k in ("kind", "read") if item.get(k) is not None}
             out.append(IOSpec(name=item["name"], type=item.get("type", "any"),
-                              description=item.get("description", "")))
+                              description=item.get("description", ""), **extra))
         elif isinstance(item, str) and item.strip():
             out.append(IOSpec(name=item.strip()))
     return out or None
@@ -779,6 +847,12 @@ def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
     adapt_from = result.get("adapt_from")
     has_prior = prior is not None and bool(prior.code)
 
+    if decision == "cached" and has_prior and not is_plain(prior.code):
+        # Older, FaaSr-style code is never reused verbatim: it seeds a regeneration instead.
+        notes.append(f"{node.name}: the cached code is in the older FaaSr style → adapt (regenerated as a "
+                     "plain function from it)")
+        return prior.model_copy(update={"source": "adapt", "catalog_id": None, "rank": node.rank,
+                                        "origin_kind": "cache", "origin_name": prior.name})
     if decision == "cached" and has_prior:
         return prior.model_copy(update={"source": "cached", "rank": node.rank,
                                         "origin_kind": "cache", "origin_name": prior.name})
@@ -803,6 +877,11 @@ def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
             notes.append(f"{node.name}: catalog_id {catalog_id!r} not in catalog → new")
         else:
             source = "adapt" if decision == "adapt" else "catalog"
+            if source == "catalog" and not is_plain(entry.function_spec.code):
+                # A catalog entry not yet migrated (migrate_catalog.py) is never reused verbatim.
+                source = "adapt"
+                notes.append(f"{node.name}: catalog function {entry.function_spec.name} is in the older FaaSr "
+                             "style → adapt (regenerated as a plain function from it)")
             updates = {
                 "source": source, "catalog_id": catalog_id, "origin_kind": "catalog",
                 "origin_name": entry.function_spec.name,
@@ -872,8 +951,8 @@ def candidate_summary(n: FunctionSpec) -> dict:
 
 
 def cmd_apply_candidates(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     spec = spec_of(s.get("spec"))
     if spec is None:
         raise InputError("no approved skeleton yet")
@@ -900,7 +979,7 @@ def cmd_apply_candidates(args) -> dict:
     log: list[str] = []
     unknown = [n for n in notes if "not in catalog" in n]
     if unknown and getattr(args, "strict", False):
-        raise InputError("candidates name catalog entries that are not in this run's catalog "
+        raise InputError("candidates name catalog entries that are not in this session's catalog "
                          f"({s['catalog_dir']}): {unknown}")
     with_candidates = apply_renames(spec, enriched, log)
     summary = [candidate_summary(n) for n in with_candidates.nodes]
@@ -910,7 +989,7 @@ def cmd_apply_candidates(args) -> dict:
     s["repairs"] = log
     s["stage"] = "resolve"
     s["begun"] = None
-    save_state(run, s)
+    save_state(session, s)
     return {"ok": True, "candidates": [{k: c[k] for k in ("name", "source", "user_model_mode",
                                                           "origin_kind", "origin_name")} for c in summary],
             "notes": notes, "repairs": log}
@@ -944,8 +1023,8 @@ def merge_resolved(resolved: WorkflowSpec, enriched_nodes: list[FunctionSpec]) -
 
 
 def cmd_merge_resolved(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     enriched = spec_of(s.get("enriched_spec"))
     if enriched is None:
         raise InputError("no candidates applied yet (run apply-candidates)")
@@ -969,11 +1048,13 @@ def cmd_merge_resolved(args) -> dict:
                          f"missing={sorted(expected - names)} unknown={sorted(names - expected)}")
     log: list[str] = []
     spec = prune_transitive_edges(ensure_reachable(merge_resolved(resolved, enriched.nodes), log), log)
+    if not _iso_date(spec.resolved_on):  # the reference date the ranges were read against
+        spec = spec.model_copy(update={"resolved_on": _dt.date.today().isoformat()})
     s["spec"] = dump(spec)
     s["spec_basis"] = spec_hash(s["enriched_spec"])
     s["repairs"] = (s.get("repairs") or []) + log
     s["stage"] = "gate2"
-    save_state(run, s)
+    save_state(session, s)
     problems = check_spec(spec)
     return {"ok": True, "repairs": log, "problems": problems,
             "errors": sum(p["severity"] == "error" for p in problems)}
@@ -993,8 +1074,102 @@ def _names_match(a: str, b: str) -> bool:
         or a.replace("{rank}", "#") == b.replace("{rank}", "#")
 
 
-def check_spec(spec: WorkflowSpec) -> list[dict]:
-    problems: list[dict] = []
+def _iso_date(v) -> _dt.date | None:
+    try:
+        return _dt.date.fromisoformat(str(v)) if v else None
+    except ValueError:
+        return None
+
+
+# words in a step's description that suggest it downloads or filters dated data
+DATED_RX = re.compile(r"\b(?:1[89]|20)\d\d\b|\b(?:winter|summer|spring|autumn|season(?:al)?|daily|monthly|"
+                      r"date range|time series|this (?:week|month|year)|last (?:week|month|year)|"
+                      r"january|february|march|april|june|july|august|september|october|november|december)\b",
+                      re.I)
+
+
+def check_date_ranges(spec: WorkflowSpec) -> list[dict]:
+    """The spec's date ranges: well formed, on known steps, and within what a source can have on the
+    day resolve read them (resolved_on). A step that looks dated but has no range is only a
+    warning. Specs resolved before ranges were recorded (no resolved_on) are not checked."""
+    out: list[dict] = []
+
+    def add(sev, msg):
+        out.append({"severity": sev, "message": msg})
+
+    on = _iso_date(spec.resolved_on)
+    if on is None and not spec.date_ranges:
+        return out
+    names = {n.name for n in spec.nodes}
+    seen = set()
+    for r in spec.date_ranges:
+        label = f"date range {r.name!r}"
+        if not _IDENT.match(r.name):
+            add("error", f"{label}: the name must be an identifier (it may become a workflow input)")
+        if r.name in seen:
+            add("error", f"{label} is defined twice")
+        seen.add(r.name)
+        start, end = _iso_date(r.start), _iso_date(r.end)
+        if start is None or end is None:
+            add("error", f"{label}: start and end must be ISO dates (YYYY-MM-DD), got {r.start!r} – {r.end!r}")
+            continue
+        if start > end:
+            add("error", f"{label}: starts {r.start}, after its end {r.end}")
+        for n in r.nodes:
+            if n not in names:
+                add("error", f"{label} names unknown step {n!r}")
+        if on and start > on:
+            add("warning", f"{label} ({r.start} – {r.end}) is entirely after {on.isoformat()}, the day it was "
+                           "read: no source can have data for it yet; the run would find none")
+        elif on and end > on:
+            add("warning", f"{label} ends {r.end}, after {on.isoformat()}, the day it was read: the data can "
+                           "stop before the end, or (if the source lags) cover none of it")
+    by_name = {n.name: n for n in spec.nodes}
+    for name in dict.fromkeys(x for r in spec.date_ranges for x in r.nodes):
+        if name in by_name and by_name[name].source == "catalog":
+            add("warning", f"{name} uses a date range but is reused as is from the catalog: it may not raise on "
+                           "an empty range; choose adapt to apply the rule")
+    if on:
+        covered = {n for r in spec.date_ranges for n in r.nodes}
+        for n in spec.nodes:
+            m = DATED_RX.search(n.description or "")
+            if m and n.name not in covered:
+                add("warning", f"{n.name} mentions {m.group(0)!r} but no date range names it: if it downloads "
+                               "or filters dated data, ask for its range to be stated")
+    return out
+
+
+def kept_from(s: dict) -> str | None:
+    """The session a run was started from (--start-at … --from-run), whose code it may keep."""
+    return next((h.get("from_run") for h in reversed(s.get("history") or [])
+                 if h.get("decision") == "copied" and h.get("from_run")), None)
+
+
+def kept_code_warnings(spec: WorkflowSpec, source: str | None = None) -> dict[str, str]:
+    """{step: warning} for steps whose code is kept from a previous session (--existing-code keep)
+    and uses dated data: that code may predate the rule that an empty date range raises. A step is
+    dated when a range names it, or, for a spec resolved before ranges were recorded, when its
+    description looks dated."""
+    where = f"session {source}" if source else "an earlier session"
+    ranged = {n: r.name for r in spec.date_ranges for n in r.nodes}
+    out = {}
+    for n in spec.nodes:
+        if not (n.source == "cached" and n.origin_kind == "import"):
+            continue
+        if n.name in ranged:
+            out[n.name] = (f"{n.name} uses date range {ranged[n.name]!r} but its code is kept from {where} (generated "
+                           "before the rule): it may not raise on an empty range; ask for it to be rewritten to "
+                           "apply the rule")
+        elif not spec.resolved_on and (m := DATED_RX.search(n.description or "")):
+            out[n.name] = (f"{n.name} mentions {m.group(0)!r} and its code is kept from {where} (generated before "
+                           "the rule): it may not raise on an empty range; ask for it to be rewritten to apply "
+                           "the rule")
+    return out
+
+
+def check_spec(spec: WorkflowSpec, kept_source: str | None = None) -> list[dict]:
+    problems: list[dict] = check_date_ranges(spec) + [
+        {"severity": "warning", "message": w} for w in kept_code_warnings(spec, kept_source).values()]
 
     def add(sev, msg):
         problems.append({"severity": sev, "message": msg})
@@ -1059,7 +1234,7 @@ def check_spec(spec: WorkflowSpec) -> list[dict]:
 
 
 def cmd_check(args) -> dict:
-    s = load_state(args.run)
+    s = load_state(args.session)
     spec = spec_of(s.get("spec"))
     if spec is None:
         raise InputError("no spec yet")
@@ -1069,7 +1244,7 @@ def cmd_check(args) -> dict:
 
 
 def cmd_toposort(args) -> dict:
-    spec = spec_of(load_state(args.run).get("spec"))
+    spec = spec_of(load_state(args.session).get("spec"))
     if spec is None:
         raise InputError("no spec yet")
     return {"ok": True, "order": topo_order(spec),
@@ -1084,9 +1259,11 @@ def _record(s: dict, gate, decision: str, text: str = "", structural=None) -> No
 
 
 def cmd_approve(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     g = args.gate
+    if runstate.is_execution(s):
+        raise InputError(f"{runstate.handle(s)} is a run: it has no Gates 1-4 to approve")
     if getattr(args, "deploy", None) and g != 4:
         raise InputError("--deploy only applies to Gate 4")
     if g == 1:
@@ -1117,31 +1294,184 @@ def cmd_approve(args) -> dict:
             raise InputError("validation has not passed; cannot approve Gate 4")
         if v.get("spec_hash") != spec_hash(s.get("spec")):
             raise InputError("the bundle was built from a different version of the spec; run "
-                             f"/{PLUGIN}:curate-emit --run {s['run_id']} again before approving Gate 4")
+                             f"/{PLUGIN}:curate-emit --session {s['run_id']} again before approving Gate 4")
         choice = getattr(args, "deploy", None) or "no"
-        bundle = Path(s["bundle_dir"]) if s.get("bundle_dir") else None
-        has_bundle = bool(bundle and (bundle / "workflow.json").is_file())
-        if choice == "yes" and not has_bundle:
-            raise InputError(f"the bundle {bundle} is missing, so it cannot be deployed; run "
-                             f"/{PLUGIN}:curate-emit --run {s['run_id']} again")
-        # The approved bundle's hash: curate-deploy refuses to deploy a bundle that changed since.
-        s.update(feedback=None, bundle_hash=tree_hash(bundle) if has_bundle else None,
-                 deploy_choice=choice, deploy=None,
-                 stage="deploy" if choice == "yes" else "finalize")
+        image = getattr(args, "image", None)
+        if image and choice != "pegasus":
+            raise InputError("--image only applies to --deploy pegasus")
+        peg_rec = pegasus_choice(s, image, IMAGE_FROM_GATE4) if choice == "pegasus" else None
+        import execution as X
+        if not X.is_versioned(s):
+            raise InputError(f"this session has no workflow draft; run /{PLUGIN}:curate-emit --session {s['run_id']} again "
+                             "before approving Gate 4")
+        if choice == "yes":  # refuse before publishing anything if FaaSr cannot take it
+            faasr_v = v.get("faasr") or {}
+            if faasr_v.get("ok") is False:
+                raise InputError(f"the FaaSr workflow built from the draft did not validate ({faasr_v.get('error')}); "
+                                 "choose another target")
+            try:
+                X.faasr_built(s, session)
+            except X.ExecutionError as e:
+                raise InputError(f"{e}; choose another target") from e
+        s.update(publish_version(s, session, getattr(args, "on_duplicate", None)))
+        s["execution"] = _start_execution(s, session, choice)
+        # The bundle its execution builds is checked at deploy by its manifest (execution.check).
+        s.update(feedback=None, deploy_choice=choice, deploy=None,
+                 stage="deploy" if choice in ("yes", "pegasus") else "finalize")
+        if choice == "pegasus" or "pegasus" in s:
+            s["pegasus"] = peg_rec
     s["begun"] = None
     _record(s, g, "approve")
     if g == 4:
         s["history"][-1]["deploy"] = s["deploy_choice"]
-    snapshot_history(run, s, f"gate{g}-approve")
-    save_state(run, s)
+        if (s.get("pegasus") or {}).get("image_choice"):
+            s["history"][-1]["image"] = s["pegasus"]["image_choice"]
+    snapshot_history(session, s, f"gate{g}-approve")
+    save_state(session, s)
     out = {"ok": True, "stage": s["stage"]}
     if g == 4:
         spec = spec_of(s["spec"])
         out["deploy"] = s["deploy_choice"]
+        out.update({k: s.get(k) for k in ("workflow_id", "workflow_version", "version_dir")})
+        if s.get("version_reused"):
+            out["version_reused"] = True
         out["next_skill"] = next_skill(s)
         out["reused_catalog_ids"] = sorted({n.catalog_id for n in spec.nodes
                                             if n.catalog_id and n.source in ("catalog", "adapt")})
     return out
+
+
+def _project(s: dict, session: Path) -> Path:
+    return Path(s.get("project_dir") or session.parent.parent.parent)
+
+
+def _name_taken(name: str, s: dict, session: Path) -> dict:
+    import ids
+    cat = catalog_mod.Catalog(Path(s["catalog_dir"]).expanduser())
+    st = ids.name_status(name, cat)
+    local = sorted(ids.versions(name, project=_project(s, session)))
+    return {**st, "taken": st["taken"] or bool(local), "project_versions": local}
+
+
+def publish_version(s: dict, session: Path, on_duplicate: Optional[str]) -> dict:
+    """Gate 4 approval: publish the run's draft as the workflow's next version (ids.publish), and
+    return the state fields that record it. Nothing is published when the approval is refused."""
+    import ids
+    draft = Path(s["draft_dir"]) if s.get("draft_dir") else None  # only the draft emit recorded
+    import execution as X
+    if (why := X.stale_draft(s)):
+        raise InputError(why)
+    if draft is None or not (draft / "workflow.yml").is_file():
+        problems = s.get("draft_problems") or []
+        raise InputError("there is no workflow draft to approve"
+                         + (": " + "; ".join(problems) if problems else
+                            f"; run /{PLUGIN}:curate-emit --session {s['run_id']} again"))
+    spec = spec_of(s["spec"])
+    name = s.get("workflow_name") or ids.slug(spec.name)
+    if not s.get("workflow_name"):
+        taken = _name_taken(name, s, session)
+        if taken["taken"] and _lineage_name(s.get("workflow_lineage"), s) != name:
+            raise InputError(f"the workflow name {name!r} is already used (versions "
+                             f"{taken['versions'] or taken['project_versions'] or taken['legacy_entries']}) and this "
+                             "run is not a new version of it: ask the user for another name, or whether this is a "
+                             f"new version of {name}, and record it with spec.py set-name")
+    cat = catalog_mod.Catalog(Path(s["catalog_dir"]).expanduser())
+    plan = ids.plan_publish(draft, name, _project(s, session), catalog=cat)
+    approved = plan["draft_hash"]
+    if plan["duplicates"] and on_duplicate not in ("keep", "drop"):
+        raise InputError(f"this workflow is identical to {', '.join(plan['duplicates'])}: ask the user whether to keep "
+                         "both (approve again with --on-duplicate keep) or drop the new one and use the existing "
+                         "version (--on-duplicate drop)")
+    if plan["duplicates"] and on_duplicate == "drop":
+        wid = plan["duplicates"][-1]
+        vdir = ids.version_dir(_project(s, session), wid)
+        if not (vdir / "workflow.yml").is_file():  # only in the catalog: bring that exact version here
+            import tempfile
+            entry = next((e for e in cat.workflows.values() if e.workflow_id == wid), None)
+            with tempfile.TemporaryDirectory() as tmp:
+                src = catalog_mod.version_source(cat, wid, Path(tmp))
+                if src is None or entry is None:
+                    raise InputError(f"the identical version {wid} cannot be copied from the catalog; keep both "
+                                     "(--on-duplicate keep)")
+                try:
+                    ids.copy_version(src, _project(s, session), wid, entry.content_hash or plan["content_hash"])
+                except ids.IdError as e:
+                    raise InputError(f"{e}; keep both (--on-duplicate keep)") from e
+        return {"workflow_name": name, "workflow_id": wid, "workflow_version": ids.parse_workflow_id(wid)[1],
+                "draft_hash": approved, "version_dir": str(vdir), "version_reused": True,
+                "version_hash": ids.version_hash(vdir), "workflow_content_hash": plan["content_hash"]}
+    try:
+        pub = ids.publish(draft, name, _project(s, session), plan["version"], approved, approved_record(s, name))
+    except ids.IdError as e:
+        raise InputError(str(e)) from e
+    return {"workflow_name": name, "workflow_id": pub["workflow_id"], "workflow_version": pub["version"],
+            "draft_hash": approved, "version_dir": pub["dir"], "version_hash": pub["version_hash"],
+            "version_reused": None, "workflow_content_hash": pub["content_hash"]}
+
+
+def approved_record(s: dict, name: str) -> dict:
+    """What publish puts in the version's approved.json: the spec Gate 4 approved (with it a later
+    deploy builds the version for FaaSr, and recovers names), and the run that approved it."""
+    import execution as X
+    return {"schema": 1, "workflow_name": name, "approved_at": _now(),
+            "session": s.get("run_id"), "spec": s["spec"], "spec_sha256": X.spec_sha256(s["spec"])}
+
+
+def _lineage_name(lineage: Optional[dict], s: dict) -> Optional[str]:
+    """The workflow name a recorded lineage is about."""
+    import ids
+    if not lineage:
+        return None
+    if lineage.get("new_version_of"):
+        return lineage["new_version_of"]
+    wid = lineage.get("version_of") or lineage.get("workflow_id")
+    if wid:
+        return ids.parse_workflow_id(wid)[0]
+    return s.get("workflow_name")
+
+
+def _start_execution(s: dict, session: Path, target: str) -> Optional[dict]:
+    """After Gate 4 (or "Start this run?") chose a target: FaaSr's bundle is built now, from the
+    approved version; a Pegasus execution is opened (pegasus_deploy.py prepare builds its folder)."""
+    import execution as X
+    try:
+        if target == "yes":
+            return X.build_faasr(s, session)
+        if target == "pegasus":
+            return X.new_execution(s, session, "pegasus")
+    except X.ExecutionError as e:
+        raise InputError(str(e)) from e
+    return None
+
+
+def cmd_set_name(args) -> dict:
+    """The workflow's name (its ID's <name>), asked at the sketch and checked against the global catalog.
+    A taken name needs --new-version (the user said this is a new version of that workflow) or a
+    --version-of lineage (a reused catalog workflow)."""
+    import ids
+    session = Path(args.session)
+    s = load_state(session)
+    name = args.name
+    try:
+        ids.check_name(name)
+    except ids.IdError as e:
+        raise InputError(str(e)) from e
+    taken = _name_taken(name, s, session)
+    lineage = s.get("workflow_lineage") if _lineage_name(s.get("workflow_lineage"), s) == name else None
+    if args.version_of:
+        n, _ = ids.parse_workflow_id(args.version_of)
+        if n != name:
+            raise InputError(f"{args.version_of} is a version of {n}, not of {name}")
+        lineage = {"version_of": args.version_of}
+    elif args.new_version:
+        lineage = {"new_version_of": name}
+    if taken["taken"] and not lineage:
+        return {"ok": False, "needs_choice": True, "name": name, "taken": taken,
+                "error": f"{name!r} is already used: ask the user for another name, or confirm this is a new "
+                         f"version of {name} (--new-version)"}
+    s.update(workflow_name=name, workflow_lineage=lineage if taken["taken"] else None)
+    save_state(session, s)
+    return {"ok": True, "name": name, "taken": taken["taken"], "lineage": lineage}
 
 
 def _bool(v: Optional[str]) -> Optional[bool]:
@@ -1155,8 +1485,8 @@ def _bool(v: Optional[str]) -> Optional[bool]:
 
 
 def cmd_directive(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     text = (args.text or "").strip()
     if not text:
         raise InputError("--text is empty")
@@ -1170,7 +1500,7 @@ def cmd_directive(args) -> dict:
         s["skeleton_draft"] = {**draft, "refinement": text}
         s["stage"] = "skeleton"
         _record(s, 1, "refine", text)
-        save_state(run, s)
+        save_state(session, s)
         return {"ok": True, "next_stage": "skeleton", "iteration": s["iteration"],
                 "cap_reached": False}
 
@@ -1207,8 +1537,8 @@ def cmd_directive(args) -> dict:
     if structural:
         s["skeleton_draft"] = None
     _record(s, g if g == "emit" else int(g), "revise", text, structural)
-    snapshot_history(run, s, f"gate{g}-revise")
-    save_state(run, s)
+    snapshot_history(session, s, f"gate{g}-revise")
+    save_state(session, s)
     return {"ok": True, "next_stage": s["stage"], "structural": structural,
             "iteration": s["iteration"], "max_iterations": s["max_iterations"],
             "cap_reached": False, "next_skill": next_skill(s)}
@@ -1217,43 +1547,55 @@ def cmd_directive(args) -> dict:
 def cmd_confirm_start(args) -> dict:
     """The user answered Yes to "Start this run?". For a run started at deploy, that answer is the
     deploy choice (the source's Gate 4 may predate the deploy option); it is recorded as such."""
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     hist = s.get("history") or []
     first = hist[0] if hist else {}
+    target = getattr(args, "deploy", None) or "yes"
     if not (first.get("decision") == "copied" and first.get("gate") == 4 and first.get("deploy") == "pending"):
+        if target != "yes":
+            raise InputError("--deploy only applies to a run started with --start-at deploy (a session's Gate 4 chooses its target)")
         return {"ok": True, "recorded": None, "stage": s["stage"]}
-    if s.get("deploy_choice") == "yes":
-        return {"ok": True, "recorded": None, "stage": s["stage"], "deploy_choice": "yes"}
-    s["deploy_choice"] = "yes"
+    if s.get("deploy_choice") in ("yes", "pegasus"):
+        return {"ok": True, "recorded": None, "stage": s["stage"], "deploy_choice": s["deploy_choice"]}
+    image = getattr(args, "image", None)
+    if image and target != "pegasus":
+        raise InputError("--image only applies to --deploy pegasus")
+    if target == "pegasus":
+        s["pegasus"] = pegasus_choice(s, image, IMAGE_FROM_START)
+    s["execution"] = _start_execution(s, session, target)  # the target's bundle, from the approved version
+    s["deploy_choice"] = target
+    where = " (run on Pegasus)" if target == "pegasus" else ""
     _record(s, 4, "deploy-confirmed",
-            'the user answered Yes to "Start this run?" for --start-at deploy; this is the deploy choice '
+            f'the user answered Yes{where} to "Start this run?" for --start-at deploy; this is the deploy choice '
             f"(the source's Gate 4 recorded: {first.get('source_deploy_choice') or 'no deploy choice, approved before deploying existed'})")
-    s["history"][-1]["deploy"] = "yes"
-    save_state(run, s)
-    return {"ok": True, "recorded": "deploy_choice", "deploy_choice": "yes", "stage": s["stage"],
+    s["history"][-1]["deploy"] = target
+    if (s.get("pegasus") or {}).get("image_choice"):
+        s["history"][-1]["image"] = s["pegasus"]["image_choice"]
+    save_state(session, s)
+    return {"ok": True, "recorded": "deploy_choice", "deploy_choice": target, "stage": s["stage"],
             "next_skill": next_skill(s)}
 
 
 def cmd_set_cap(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     if args.max < 1:
         raise InputError("--max must be >= 1")
     s["max_iterations"] = args.max
-    save_state(run, s)
+    save_state(session, s)
     return {"ok": True, "max_iterations": args.max, "iteration": s["iteration"]}
 
 
 def cmd_set_stage(args) -> dict:
     """Low-level stage change (stop, and tests). Stages are normally moved by begin/approve."""
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     if args.stage == "stopped" and s["stage"] != "stopped":
         s["stopped_from"] = s["stage"]
     s["stage"] = args.stage
     s["begun"] = None
-    save_state(run, s)
+    save_state(session, s)
     out = {"ok": True, "stage": args.stage, "next_skill": next_skill(s)}
     if args.stage == "stopped":
         out.update(resume_commands(s))
@@ -1367,10 +1709,10 @@ def _apply_functions(spec: WorkflowSpec, directory: Optional[str], mode: Optiona
 def cmd_import(args) -> dict:
     stage = args.stage
     if stage == "deploy":
-        raise InputError("deploying needs a bundle approved at Gate 4 in a run: start from that run "
-                         "with --start-at deploy --from-run <run_id>, or import at emit and approve Gate 4")
+        raise InputError("deploying needs a version approved at Gate 4: start a run of it with --start-at deploy "
+                         "--workflow <workflow-id> (or --from-run <session_id>), or import at emit and approve Gate 4")
     if stage == "monitor":
-        raise InputError("monitoring watches a deployed run: /curate-skills:curate-monitor --run <run_id>")
+        raise InputError("monitoring watches a deployed run: /curate-skills:curate-monitor --run <workflow-id>/<run-id>")
     if stage == "finalize":
         raise InputError("starting at finalize from files is not supported: a bundle has no stub-test "
                          "results, so nothing could be saved as verified. Use --run on the run that "
@@ -1399,24 +1741,24 @@ def cmd_import(args) -> dict:
         warnings.append("no sketch given: the request text was built from the spec's name and "
                         "description (pass --request-file to use your own)")
 
-    run, s, out = _new_run(args, request, run_id_hint=Path(src).stem)
+    session, s, out = _new_run(args, request, run_id_hint=Path(src).stem)
     try:
-        detail = _import_into(run, s, stage, src, data, args, warnings)
+        detail = _import_into(session, s, stage, src, data, args, warnings)
     except Exception:
-        shutil.rmtree(run, ignore_errors=True)
+        shutil.rmtree(session, ignore_errors=True)
         raise
-    s = load_state(run)
+    s = load_state(session)
     out.update(stage=s["stage"], next_skill=next_skill(s), warnings=warnings, **detail)
     return out
 
 
-def _import_into(run: Path, s: dict, stage: str, src: str, data, args, warnings: list[str]) -> dict:
+def _import_into(session: Path, s: dict, stage: str, src: str, data, args, warnings: list[str]) -> dict:
     ns = argparse.Namespace
     gate = IMPORT_PREV_GATE.get(stage)
     if stage == "skeleton":
         _record(s, 0, "imported", src)
         s["history"][-1]["sha256"] = _file_sha(src)
-        save_state(run, s)
+        save_state(session, s)
         return {}
 
     if stage in ("reuse", "resolve"):
@@ -1428,29 +1770,29 @@ def _import_into(run: Path, s: dict, stage: str, src: str, data, args, warnings:
             s.update(spec=dump(spec), spec_is_seed=True, stage="reuse")
             warnings.append("full WorkflowSpec imported as a seed for reuse (inputs/outputs kept)")
         else:
-            work = run / "work" / "skeleton.json"
+            work = session / "work" / "skeleton.json"
             work.write_text(json.dumps(data, indent=2))
-            res = cmd_skeleton(ns(run=str(run), json=str(work)))
+            res = cmd_skeleton(ns(session=str(session), json=str(work)))
             if not res["ok"]:
                 raise InputError(f"{src}: {res['error']}")
             if args.review:
                 return {"review": "gate1"}
-            cmd_approve(ns(run=str(run), gate=1))
-            s = load_state(run)
+            cmd_approve(ns(session=str(session), gate=1))
+            s = load_state(session)
         _record(s, 1, "imported", src)
         s["history"][-1]["sha256"] = _file_sha(src)
         s["begun"] = None
-        save_state(run, s)
+        save_state(session, s)
         if stage == "reuse":
             return {}
         if not args.candidates:
             raise InputError("starting at resolve needs --candidates candidates.json "
                              "(the reuse decisions, as written by curate-reuse)")
-        res = cmd_apply_candidates(ns(run=str(run), json=args.candidates, strict=True))
-        s = load_state(run)
+        res = cmd_apply_candidates(ns(session=str(session), json=args.candidates, strict=True))
+        s = load_state(session)
         _record(s, "reuse", "imported", args.candidates)
         s["history"][-1]["sha256"] = _file_sha(args.candidates)
-        save_state(run, s)
+        save_state(session, s)
         return {"candidates": res["candidates"]}
 
     # generate / emit: a full spec, optionally with function files.
@@ -1468,14 +1810,17 @@ def _import_into(run: Path, s: dict, stage: str, src: str, data, args, warnings:
     s["stage"] = f"gate{gate}"
     _record(s, gate, "imported", src)
     s["history"][-1]["sha256"] = _file_sha(src)
-    save_state(run, s)
+    save_state(session, s)
     if not args.review:
-        cmd_approve(ns(run=str(run), gate=gate))
+        cmd_approve(ns(session=str(session), gate=gate))
     return {"functions_imported": found, "inline_code": inline,
             "existing_code": mode if found or inline else None}
 
 
 # ── start: /curate --start-at with typed sources ─────────────────────────────
+
+VERSION_OUTPUTS = ("workflow_id", "workflow_version", "draft_hash", "version_dir", "version_hash",
+                   "version_reused", "workflow_content_hash")  # set when Gate 4 publishes the draft
 
 # Which gate's approval a start point builds on, and the stage that owns that gate.
 START_GATE = {"reuse": 1, "resolve": 2, "generate": 2, "emit": 3, "deploy": 4, "finalize": 4}
@@ -1486,25 +1831,27 @@ START_COPY = {
     "resolve": ("enriched_spec", "enriched_basis", "spec_basis", "candidates"),
     "generate": ("enriched_spec", "spec_basis"),
     "emit": ("enriched_spec", "spec_basis", "mga"),
-    "deploy": ("enriched_spec", "spec_basis", "mga", "validation", "bundle_dir", "bundle_hash"),
-    "finalize": ("enriched_spec", "spec_basis", "mga", "validation", "bundle_dir"),
+    "finalize": ("enriched_spec", "spec_basis", "mga", "validation", "draft_dir", "draft_spec_hash") + VERSION_OUTPUTS,
 }
 INIT_FLAGS = ("user_model", "context_file", "catalog_dir", "config_catalog_dir", "mga_retries",
-              "config_mga_retries", "stubtest_mode", "config_stubtest_mode", "project_dir")
+              "config_mga_retries", "project_dir")
 
 
 def _find_run(ref: str, project: Path) -> Path:
+    """A session: its folder or its id (.curate/sessions/, or .curate/runs/ from before)."""
+    import ids
     p = Path(ref).expanduser()
     if (p / "state.json").is_file():
         return p.resolve()
-    runs = project / ".curate" / "runs"
-    if (runs / ref / "state.json").is_file():
-        return (runs / ref).resolve()
-    close = sorted(d.name for d in runs.iterdir() if d.is_dir() and ref in d.name) if runs.is_dir() else []
+    d = ids.session_dir(project, ref)
+    if d is not None:
+        return d.resolve()
+    close = sorted(d.name for d in ids.session_dirs(project) if ref in d.name)
     if close:
-        raise InputError(f"no run is exactly {ref!r}; did you mean one of: {', '.join(close)}? "
-                         "Give the full run id (or the run's folder)")
-    raise InputError(f"no run {ref!r} in {runs} (give a run id from this project, or a run folder)")
+        raise InputError(f"no session is exactly {ref!r}; did you mean one of: {', '.join(close)}? "
+                         "Give the full session id (or the session's folder)")
+    raise InputError(f"no session {ref!r} in {ids.sessions_root(project)} (give a session id from this project, "
+                     "or a session folder)")
 
 
 def _superseded_by(history: list, approval_index: int, gate: int) -> Optional[dict]:
@@ -1540,30 +1887,29 @@ def _start_from_run(args, at: str) -> dict:
     history = st.get("history") or []
     approvals = [i for i, h in enumerate(history) if h.get("gate") == gate and h.get("decision") == "approve"]
     if not approvals:
-        raise InputError(f"run {st['run_id']} never approved Gate {gate}, which starting at {at} builds on "
-                         f"(the run is at stage {st['stage']}); approve Gate {gate} in that run first, "
+        raise InputError(f"session {st['run_id']} never approved Gate {gate}, which starting at {at} builds on "
+                         f"(the session is at stage {st['stage']}); approve Gate {gate} in that session first, "
                          "or start at an earlier stage")
     sup = _superseded_by(history, approvals[-1], gate)
     if sup:
-        raise InputError(f"run {st['run_id']}'s last Gate {gate} approval was superseded by a later "
+        raise InputError(f"session {st['run_id']}'s last Gate {gate} approval was superseded by a later "
                          f"{sup['decision']} at gate {sup['gate']} ({(sup.get('text') or '')[:80]!r}) and "
-                         f"Gate {gate} was not approved again; finish that in run {st['run_id']}, or start "
+                         f"Gate {gate} was not approved again; finish that in session {st['run_id']}, or start "
                          "at an earlier stage")
     snaps = sorted((src / "history").glob(f"*-gate{gate}-approve.json"))
     if not snaps:
-        raise InputError(f"run {st['run_id']} has no Gate {gate} approval snapshot in history/")
+        raise InputError(f"session {st['run_id']} has no Gate {gate} approval snapshot in history/")
     snap_path = snaps[-1]
     snap = json.loads(snap_path.read_text())
     if not snap.get("spec"):
         raise InputError(f"{snap_path.name} has no approved spec")
     spec = spec_of(snap["spec"])
     copied = {f: snap.get(f) for f in START_COPY[at] if snap.get(f) not in (None, {}, [])}
-    moved_from = None
-    if copied.get("bundle_dir"):
-        copied["bundle_dir"], moved_from = _approved_bundle_dir(st, snap)
-    hash_from = None
-    if at == "deploy":
-        copied, hash_from = _deploy_bundle_hash(st, snap, copied)
+    if snap.get("workflow_id") or st.get("workflow_id"):  # the approved version
+        _check_copied_version(st, snap, copied)
+    elif at == "finalize":
+        import execution as X
+        raise InputError(X.pre_version(st))
     code_from = None
     if at == "generate":
         spec, code_from = _code_from_gate3(args, st, src, history, approvals[-1], spec)
@@ -1577,89 +1923,192 @@ def _start_from_run(args, at: str) -> dict:
                        "stub_test": ((snap.get("mga") or {}).get(n.name) or {}).get("status")
                        if at in ("emit", "finalize") else None} for n in spec.nodes],
         "copies": ["approved spec"] + sorted(copied) + ["sketch, attachments and standing change requests"],
-        **({"bundle_hash_from": hash_from} if hash_from else {}),
-        **({"bundle_dir_moved_from": moved_from} if moved_from else {}),
         "redoes": _redoes(at),
         "settings": _preview_settings(args),
     }
     if args.dry_run:
         return preview
-    run, s, out = _new_run(args, snap.get("user_request") or st.get("user_request") or spec.name,
+    session, s, out = _new_run(args, snap.get("user_request") or st.get("user_request") or spec.name,
                            run_id_hint=spec.name)
     s["user_models"] = snap.get("user_models") or []
     s["context_files"] = snap.get("context_files") or []
     s["revision_directives"] = list(snap.get("revision_directives") or [])
     s["spec"] = dump(spec)
     s.update(copied)
-    if at == "deploy":
-        # Pending until the user answers Yes to "Start this run?" (spec.py confirm-start).
-        s["deploy_choice"] = None
+    if st.get("workflow_name"):  # a run started from another is a version of the same workflow
+        s["workflow_name"] = st["workflow_name"]
+        s["workflow_lineage"] = {"from_run": st.get("run_id"), "workflow_id": st.get("workflow_id")}
     s["stage"] = PIPELINE[STAGE_NAMES.index(at)][1][0]
     s["begun"] = None
-    _record(s, gate, "copied", f"from run {st['run_id']}")
+    _record(s, gate, "copied", f"from session {st['run_id']}")
     s["history"][-1].update(from_run=st["run_id"], snapshot=snap_path.name,
                             sha256=hashlib.sha256(snap_path.read_bytes()).hexdigest())
-    if hash_from:
-        s["history"][-1].update(bundle_hash_from=hash_from)
-    if copied.get("bundle_hash"):
-        s["history"][-1].update(bundle_hash=copied["bundle_hash"])
-    if at == "deploy":
-        s["history"][-1].update(source_deploy_choice=snap.get("deploy_choice"), deploy="pending")
-    if moved_from:
-        s["history"][-1].update(bundle_dir_moved_from=moved_from)
     if code_from:
         s["history"][-1].update(code_snapshot=code_from.name, existing_code=args.existing_code,
                                 code_sha256=hashlib.sha256(code_from.read_bytes()).hexdigest())
-    save_state(run, s)
+    save_state(session, s)
     return {**out, **preview, "stage": s["stage"], "next_skill": next_skill(s)}
 
 
-def _approved_bundle_dir(st: dict, snap: dict) -> tuple[str, Optional[str]]:
-    """The approved bundle's folder. A run that was copied or moved keeps the old path in its
-    approval snapshots; when the source's state.json points at an existing bundle folder of the
-    same name, that one is used — only if it matches a recorded bundle hash (snapshot or state)."""
-    snap_dir, state_dir = snap.get("bundle_dir"), st.get("bundle_dir")
-    if not state_dir or state_dir == snap_dir:
-        return snap_dir, None
-    if not (Path(state_dir).name == Path(snap_dir).name and (Path(state_dir) / "workflow.json").is_file()):
-        return snap_dir, None
-    # Never by folder name alone: the moved folder must match a recorded hash of the approved bundle.
-    expected = snap.get("bundle_hash") or st.get("bundle_hash")
-    if not expected:
-        raise InputError(
-            f"run {st['run_id']}'s Gate 4 approval points at {snap_dir}, but its state.json points at "
-            f"{state_dir} (was the run copied or moved?). Neither records a bundle hash, so that folder cannot "
-            "be confirmed to be the approved bundle by its name alone. To go on: approve Gate 4 again in that "
-            f"run (it records the hash), or put the approved bundle back at {snap_dir}, or check the bundle "
-            "by hand and record its hash in that run's state.json as bundle_hash (with a bundle_hash_recorded "
-            "note saying how)")
-    if tree_hash(Path(state_dir)) != expected:
-        raise InputError(f"the bundle at {state_dir} (the run's copied or moved bundle) does not match the hash "
-                         "recorded for the approved bundle; it was changed after Gate 4 was approved")
-    return state_dir, snap_dir
+def _find_execution(ref: str, project: Path) -> Optional[Path]:
+    """A run named by its folder, <workflow-id>/<run-id> or (if no session has that
+    id) its run id; None if `ref` names none. Execution folders from before runs had their
+    own state (a manifest.json, no state.json) count too."""
+    import ids
+
+    def is_ex(d: Path) -> bool:
+        if (d / "state.json").is_file():
+            return runstate.is_execution(runstate.read_state(d))
+        return (d / "manifest.json").is_file() and d.parent.name == "runs"
+    p = Path(ref).expanduser()
+    if p.is_dir() and ((p / "state.json").is_file() or (p / "manifest.json").is_file()):
+        return p.resolve() if is_ex(p) else None
+    if ref.count("/") == 1:
+        d = ids.execution_dir(project, *ref.strip("/").split("/"))
+        return d if d.is_dir() and is_ex(d) else None
+    if ids.session_dir(project, ref) is not None:
+        return None
+    found = [d for root in ids.workflow_roots(project) for d in sorted(root.glob(f"*/runs/{ref}")) if is_ex(d)]
+    return found[0] if len(found) == 1 else None
 
 
-def _deploy_bundle_hash(st: dict, snap: dict, copied: dict) -> tuple[dict, str]:
-    """Starting at deploy: the approved bundle and its hash. The hash comes from the Gate 4
-    snapshot; runs approved before Gate 4 recorded one may carry it in state.json instead
-    (recorded later, with `bundle_hash_recorded` saying how), for the same bundle folder only."""
-    bundle = Path(copied.get("bundle_dir") or "")
-    if not (bundle / "workflow.json").is_file():
-        raise InputError(f"the approved bundle {bundle} is missing (no workflow.json)")
-    if copied.get("bundle_hash"):
-        how = "the Gate 4 approval snapshot"
-    elif st.get("bundle_hash") and st.get("bundle_dir") == copied.get("bundle_dir"):
-        copied["bundle_hash"] = st["bundle_hash"]
-        how = ("the source run's state.json (recorded after approval: "
-               + ((st.get("bundle_hash_recorded") or {}).get("how") or "no note") + ")")
+def _deploy_source(args, project: Path) -> tuple[str, Optional[dict], Optional[Path]]:
+    """(workflow ID, source state, source run folder) for --start-at deploy: --workflow names the
+    version; --from-run any run that has one (the session that approved it, a run copied from
+    it, or a run of it)."""
+    import ids
+    if getattr(args, "workflow", None):
+        try:
+            ids.parse_workflow_id(args.workflow)
+        except ids.IdError as e:
+            raise InputError(str(e)) from e
+        return args.workflow, None, None
+    ex = _find_execution(str(args.from_run), project)
+    if ex is not None:
+        st = runstate.read_state(ex) if (ex / "state.json").is_file() else \
+            {"workflow_id": ex.parent.parent.name, "run_id": ex.name, "reference": f"{ex.parent.parent.name}/{ex.name}"}
+        return st["workflow_id"], st, ex
+    p = _find_run(args.from_run, project)
+    st = runstate.read_state(p)
+    if st.get("schema_version", 1) < SCHEMA_VERSION:
+        raise InputError(f"run {st.get('run_id')} was made by curate-skills v1; start from it with the "
+                         "v1 plugin (the curate-v1 worktree)")
+    if st.get("workflow_id"):
+        return st["workflow_id"], st, p
+    history = st.get("history") or []
+    approvals = [i for i, h in enumerate(history) if h.get("gate") == 4 and h.get("decision") == "approve"]
+    if approvals and not _superseded_by(history, approvals[-1], 4):
+        snaps = sorted((p / "history").glob("*-gate4-approve.json"))
+        snap = json.loads(snaps[-1].read_text()) if snaps else {}
+        if snap.get("workflow_id"):
+            return snap["workflow_id"], {**st, **{k: snap.get(k) for k in ("workflow_id", "version_hash", "spec")}}, p
+    if st.get("bundle_dir") and (not approvals or not _superseded_by(history, approvals[-1], 4)):
+        import execution as X
+        raise InputError(X.pre_version(st))
+    if not approvals:
+        raise InputError(f"session {st['run_id']} has no approved workflow version (it never approved Gate 4; the "
+                         f"session is at stage {st['stage']}); approve Gate 4 in that session first, or start at an "
+                         "earlier stage")
+    sup = _superseded_by(history, approvals[-1], 4)
+    raise InputError(f"session {st['run_id']}'s last Gate 4 approval was superseded by a later "
+                     f"{(sup or {}).get('decision')} and Gate 4 was not approved again; finish that in session "
+                     f"{st['run_id']}, or start at an earlier stage")
+
+
+def _start_deploy(args) -> dict:
+    """--start-at deploy: a new run of an approved version, standing alone (no generation
+    run): workflows/<workflow-id>/runs/<run-id>/. It builds with the spec Gate 4 approved
+    (the version's approved.json, or for an older version the run that approved it), goes through
+    "Start this run?", deploy and monitor, and ends at Gate 5 (nothing is saved: the version was
+    published and saved by the run that approved it)."""
+    import execution as X
+    import ids
+    project = Path(args.project_dir or ".").resolve()
+    wid, src, src_dir = _deploy_source(args, project)
+    vdir = ids.version_dir(project, wid)
+    if not (vdir / "workflow.yml").is_file():
+        raise InputError(f"version {wid} is not in this project ({vdir})")
+    vhash = ids.version_hash(vdir)
+    if src and src.get("version_hash") and src["version_hash"] != vhash:
+        raise InputError(f"the approved version {wid} changed after it was published; it cannot be used")
+    try:
+        X.load_workflow(vdir, deploy=True)  # refuses a version published before curate:name, before a run opens
+    except X.ExecutionError as e:
+        raise InputError(str(e)) from e
+    # the spec: the version's approved.json; for a version published before it, the source run's
+    # (a run of a session: that run's), else the run in this project that approved it
+    try:
+        a = X.approved_from_version(vdir, wid)  # checked against the version; refused if edited
+    except X.ExecutionError as e:
+        raise InputError(str(e)) from e
+    cand = src
+    gen_dir = ((src or {}).get("session") or {}).get("dir")
+    if src and not src.get("spec") and gen_dir and (Path(gen_dir) / "state.json").is_file():
+        cand = runstate.read_state(gen_dir)
+    if a is not None:
+        spec_d, where = a["spec"], f"{wid}/{ids.APPROVED}"
+    elif cand and cand.get("spec") and cand.get("workflow_id") == wid:
+        spec_d, where = cand["spec"], (f"run {cand['reference']}" if cand.get("reference") else f"session {cand.get('run_id')}")
     else:
-        raise InputError(f"run {st['run_id']}'s Gate 4 approval has no recorded bundle hash, so a changed "
-                         "bundle could not be detected; approve Gate 4 again in that run (or record the "
-                         "hash of the approved bundle in its state.json as bundle_hash)")
-    if tree_hash(bundle) != copied["bundle_hash"]:
-        raise InputError(f"the bundle {bundle} changed after Gate 4 was approved (its hash differs from "
-                         f"the one recorded in {how.split(' (')[0]}); it cannot be deployed")
-    return copied, how
+        try:
+            spec_d, where = X.approved_spec(project, wid, vdir)
+        except X.ExecutionError as e:
+            raise InputError(str(e)) from e
+    spec = spec_of(spec_d)
+    name, version = ids.parse_workflow_id(wid)
+    from_run = (src or {}).get("run_id")
+    preview = {
+        "source": {"kind": "workflow", "workflow_id": wid, "run_id": from_run,
+                   "path": str(vdir)} if not src else
+                  {"kind": "run", "run_id": src.get("reference") or from_run, "run_dir": str(src_dir),
+                   "source_stage_now": src.get("stage") or "—"},
+        "uses": f"version {wid} (`{vdir}`), the spec from {where}",
+        "workflow": spec.name,
+        "functions": [{"name": n.name, "source": n.source, "has_code": bool(n.code), "stub_test": None}
+                      for n in spec.nodes],
+        "copies": [f"the approved version {wid}"],
+        "redoes": ["deploy", "monitor", "Gate 5 (nothing is saved: the version is already published)"],
+        "settings": {},
+    }
+    if args.dry_run:
+        return preview
+    rid, d = X.reserve_execution(project, wid)
+    ref = ids.reference(wid, rid)
+    first = {"gate": 4, "decision": "copied", "structural": None, "ts": _now(),
+             "text": f"version {wid}" + (f", from run {src['reference']}" if src and src.get("reference") else
+                                       f", from session {from_run}" if src else ""),
+             "from_run": from_run, "workflow_id": wid, "spec_from": where, "deploy": "pending",
+             "source_deploy_choice": (src or {}).get("deploy_choice")}
+    state = {
+        "schema_version": SCHEMA_VERSION, "kind": "execution", "run_id": rid, "reference": ref,
+        "created": _now(), "project_dir": str(project), "run_dir": str(d),
+        "workflow_name": name, "workflow_id": wid, "workflow_version": version, "version_dir": str(vdir),
+        "version_hash": vhash, "workflow_content_hash": ids.draft_content_hash(vdir),
+        "spec": spec_d, "spec_from": where, "session": None, "from_run": from_run,
+        "stage": "deploy", "stopped_from": None, "begun": None, "iteration": 0,
+        "max_iterations": DEFAULT_MAX_ITERATIONS, "history": [first],
+        "deploy_choice": None, "execution": None, "deploy": None, "pegasus": None, "monitor": None,
+    }
+    save_state(d, state)
+    return {"ok": True, "run": str(d), "run_id": rid, "reference": ref, **preview, "stage": "deploy",
+            "next_skill": next_skill(state)}
+
+
+def _check_copied_version(st: dict, snap: dict, copied: dict) -> None:
+    """A run started from a versioned run builds on its published version: it must still be there,
+    unchanged (versions are never edited)."""
+    import ids
+    wid = snap.get("workflow_id") or st.get("workflow_id")
+    vdir = Path(snap.get("version_dir") or st.get("version_dir") or "")
+    vhash = snap.get("version_hash") or st.get("version_hash")
+    if not (vdir / "workflow.yml").is_file():
+        raise InputError(f"the approved version {wid} is missing ({vdir}); start from a session whose version is there")
+    if ids.version_hash(vdir) != vhash:
+        raise InputError(f"the approved version {wid} changed after it was published; it cannot be used")
+    for k in VERSION_OUTPUTS:
+        if snap.get(k) is not None or st.get(k) is not None:
+            copied[k] = snap.get(k) if snap.get(k) is not None else st.get(k)
+    copied.pop("bundle_hash", None)
 
 
 def _code_from_gate3(args, st: dict, src: Path, history: list, gate2_index: int,
@@ -1676,7 +2125,7 @@ def _code_from_gate3(args, st: dict, src: Path, history: list, gate2_index: int,
     usable = bool(g3) and not _superseded_by(history, g3[-1], 3) and bool(snaps)
     if not usable:
         if mode in ("keep", "rewrite"):
-            raise InputError(f"run {st['run_id']} has no approved code to {mode} (its Gate 3 was never "
+            raise InputError(f"session {st['run_id']} has no approved code to {mode} (its Gate 3 was never "
                              "approved after its last Gate 2 approval, or a later change superseded it); "
                              "leave out --existing-code to generate every function, or start from a "
                              "bundle with --from-bundle <folder> --existing-code keep")
@@ -1685,7 +2134,7 @@ def _code_from_gate3(args, st: dict, src: Path, history: list, gate2_index: int,
     if mode is None:
         names = [n.name for n in spec.nodes if code.get(n.name)]
         raise NeedsChoice(
-            f"run {st['run_id']}'s approved Gate 3 has code for {', '.join(names)}. Say what to do with "
+            f"session {st['run_id']}'s approved Gate 3 has code for {', '.join(names)}. Say what to do with "
             "it: --existing-code keep (keep it as is; stub-tested only, no subagents — then ask for a "
             "change to one function at Gate 3), --existing-code rewrite (regenerate each function "
             "starting from it) or --existing-code ignore (generate every function from scratch).",
@@ -1701,11 +2150,10 @@ def _preview_settings(args) -> dict:
     cat, cat_src = catalog_mod.resolve_catalog_dir(args.catalog_dir, None, args.config_catalog_dir)
     retries, r_src = resolve_setting(args.mga_retries, "CURATE_MGA_RETRIES", args.config_mga_retries,
                                      DEFAULT_MGA_RETRIES, _retries)
-    mode, m_src = resolve_setting(args.stubtest_mode, "CURATE_STUBTEST_MODE", args.config_stubtest_mode,
-                                  DEFAULT_STUBTEST_MODE, _mode)
-    return {"catalog_dir": {"value": str(cat), "source": cat_src},
-            "mga_max_retries": {"value": retries, "source": r_src},
-            "stubtest_mode": {"value": mode, "source": m_src}}
+    mode, m_src = stubtest_mode()
+    return shown_settings({"catalog_dir": {"value": str(cat), "source": cat_src},
+                           "mga_max_retries": {"value": retries, "source": r_src},
+                           "stubtest_mode": {"value": mode, "source": m_src}})
 
 
 def _import_args(args, at: str, from_file: str):
@@ -1721,10 +2169,10 @@ def _import_args(args, at: str, from_file: str):
 def _start_via_import(args, at: str, from_file: str, kind: str, label: str) -> dict:
     if not args.dry_run:
         out = cmd_import(_import_args(args, at, from_file))
-        run = Path(out["run"])
-        s = load_state(run)
+        session = Path(out["run"])
+        s = load_state(session)
         s["history"][-1].update(source_kind=kind, source=label)
-        save_state(run, s)
+        save_state(session, s)
         spec = spec_of(s.get("spec"))
         return {**out, "source": {"kind": kind, "path": label}, "uses": from_file,
                 "workflow": spec.name if spec else None,
@@ -1751,10 +2199,14 @@ def cmd_start(args) -> dict:
     """/curate --start-at: a NEW run from one typed source; the source is never changed."""
     at = args.at
     sources = [n for n, v in (("--from-run", args.from_run), ("--from-bundle", args.from_bundle),
-                              ("--from-file", args.from_file), ("--sketch-file", args.sketch_file)) if v]
+                              ("--from-file", args.from_file), ("--sketch-file", args.sketch_file),
+                              ("--workflow", getattr(args, "workflow", None))) if v]
     if len(sources) != 1:
         raise InputError("give exactly one source: --from-run <run_id>, --from-bundle <folder>, "
-                         f"--from-file <file> or --sketch-file <file> (got {sources or 'none'})")
+                         f"--from-file <file>, --sketch-file <file> or (deploy) --workflow <workflow-id> "
+                         f"(got {sources or 'none'})")
+    if getattr(args, "workflow", None) and at != "deploy":
+        raise InputError("--workflow starts a deploy of that version: use it with --start-at deploy")
     if args.existing_code and at != "generate":
         raise InputError("--existing-code only applies when starting at generate")
     if args.sketch_file:
@@ -1766,9 +2218,11 @@ def cmd_start(args) -> dict:
     elif at == "monitor":
         raise InputError("monitoring is not a start point: it watches a run that was deployed — "
                          "/curate-skills:curate-monitor --run <run_id> (or deploy again with --start-at deploy)")
-    elif at == "deploy" and not args.from_run:
-        raise InputError("deploying starts from a run whose Gate 4 was approved: --start-at deploy "
-                         "--from-run <run_id> (a bundle or file has no Gate 4 approval)")
+    elif at == "deploy" and not (args.from_run or getattr(args, "workflow", None)):
+        raise InputError("deploying starts from an approved version: --start-at deploy --workflow <workflow-id>, "
+                         "or --from-run <run_id> (a bundle or file has no Gate 4 approval)")
+    elif at == "deploy":
+        out = _start_deploy(args)
     elif args.from_bundle:
         if at not in ("generate", "emit"):
             raise InputError(f"a bundle can start generate or emit, not {at}: it has no gate history "
@@ -1784,19 +2238,35 @@ def cmd_start(args) -> dict:
         if at == "skeleton":
             raise InputError("starting at skeleton needs a sketch (--sketch or --sketch-file)")
         out = _start_from_run(args, at)
+    new_state = load_state(out["run"]) if out.get("run") and (Path(out["run"]) / "state.json").is_file() else None
+    extra = {"start_options": start_deploy_options(new_state)} if at == "deploy" else {}
     if args.dry_run:
-        return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": start_summary(at, out)}
-    return {"ok": True, "start_at": at, **out, "summary": start_summary(at, out)}
+        return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": start_summary(at, out), **extra}
+    return {"ok": True, "start_at": at, **out, "summary": start_summary(at, out), **extra}
+
+
+def start_deploy_options(s: dict | None = None) -> list[str]:
+    """"Start this run?" for --start-at deploy: the answer is also where it runs (confirm-start
+    --deploy yes|pegasus [--image]). The Pegasus label names the target and image, as at Gate 4."""
+    label, available = pegasus_option(s)
+    peg = label.replace("Approve & run on Pegasus", "Yes, run on Pegasus")
+    diff = _pegasus().DIFFERENT_IMAGE_OPTION.replace("Approve & run on Pegasus", "Yes, run on Pegasus")
+    # as at Gate 4: no "different image" when the workflow cannot run on Pegasus (picking the
+    # Pegasus option then says why)
+    return ["Yes, deploy to FaaSr (cloud)", peg, *([diff] if available else []), "Stop"]
 
 
 def start_summary(at: str, p: dict) -> str:
     """What `start` will use, as markdown for /curate to print before starting."""
     src = p.get("source") or {}
     if src.get("kind") == "run":
-        source = f"run `{src['run_id']}` (now at stage `{src['source_stage_now']}`; it will not be changed)"
+        source = (f"{'run' if '/' in str(src['run_id']) else 'session'} `{src['run_id']}` (now at stage "
+                  f"`{src['source_stage_now']}`; it will not be changed)")
     else:
         source = f"{src.get('kind')} `{src.get('path')}` (will not be changed)"
-    title = f"**Start at {at} — new run `{p['run_id']}`**" if p.get("run_id") else f"**Start at {at} — a new run**"
+    what = "run" if at == "deploy" else "session"  # --start-at deploy opens a run; any other stage a session
+    title = (f"**Start at {at} — new {what} `{p.get('reference') or p['run_id']}`**" if p.get("run_id")
+             else f"**Start at {at} — a new {what}**")
     lines = [title, "", f"- Source: {source}", f"- Uses: {p.get('uses') or src.get('path')}"]
     fns = p.get("functions") or []
     with_code = [f["name"] for f in fns if f.get("has_code")]
@@ -1814,11 +2284,6 @@ def start_summary(at: str, p: dict) -> str:
             + (" — to change one kept function, ask for it at Gate 3" if kept else ""))
     if p.get("copies"):
         lines.append(f"- Copies: {', '.join(p['copies'])}")
-    if p.get("bundle_dir_moved_from"):
-        lines.append(f"- Bundle: the source run's state.json points at a copied or moved bundle folder of the "
-                     f"same name; using it (the approval snapshot says {p['bundle_dir_moved_from']})")
-    if p.get("bundle_hash_from"):
-        lines.append(f"- Bundle hash (checked against the bundle now): from {p['bundle_hash_from']}")
     lines.append(f"- Redoes: {' → '.join(p.get('redoes') or [])}")
     st = p.get("settings") or {}
     if st:
@@ -1830,20 +2295,22 @@ def start_summary(at: str, p: dict) -> str:
 # ── stages: next / require / begin / end ─────────────────────────────────────
 
 # Fields a stage (and everything after it) produces; cleared on a fresh entry.
-DEPLOY_OUTPUTS = ("bundle_hash", "deploy_choice", "deploy", "monitor")
+DEPLOY_OUTPUTS = ("bundle_hash", "deploy_choice", "deploy", "monitor", "pegasus", "execution") + VERSION_OUTPUTS
 STAGE_OUTPUTS = {
     "skeleton": ("enriched_spec", "enriched_basis", "spec_basis", "candidates", "mga",
-                 "validation", "bundle_dir") + DEPLOY_OUTPUTS,
+                 "validation", "bundle_dir", "draft_dir", "draft_problems", "draft_spec_hash") + DEPLOY_OUTPUTS,
     "reuse": ("enriched_spec", "enriched_basis", "spec_basis", "candidates", "mga",
-              "validation", "bundle_dir") + DEPLOY_OUTPUTS,
-    "resolve": ("spec_basis", "mga", "validation", "bundle_dir") + DEPLOY_OUTPUTS,
-    "generate": ("mga", "validation", "bundle_dir") + DEPLOY_OUTPUTS,
-    "emit": ("validation", "bundle_dir") + DEPLOY_OUTPUTS,
+              "validation", "bundle_dir", "draft_dir", "draft_problems", "draft_spec_hash") + DEPLOY_OUTPUTS,
+    "resolve": ("spec_basis", "mga", "validation", "bundle_dir", "draft_dir", "draft_problems", "draft_spec_hash") + DEPLOY_OUTPUTS,
+    "generate": ("mga", "validation", "bundle_dir", "draft_dir", "draft_problems", "draft_spec_hash") + DEPLOY_OUTPUTS,
+    "emit": ("validation", "bundle_dir", "draft_dir", "draft_problems", "draft_spec_hash") + DEPLOY_OUTPUTS,
     "deploy": ("monitor",),  # what was deployed stays recorded (the deploy log is in <run>/deploy/)
     "monitor": (),
     "finalize": (),
 }
 _EMPTY = {"mga": {}, "candidates": []}
+OPTIONAL_OUTPUTS = ("pegasus", "draft_dir", "draft_problems", "draft_spec_hash", "execution") + VERSION_OUTPUTS  # pegasus: Pegasus target only;
+# the draft and version fields are absent in runs made before workflow versions
 
 
 def stage_index(stage_value: str) -> Optional[int]:
@@ -1872,8 +2339,13 @@ def next_skill(s: dict) -> Optional[str]:
     return f"{PLUGIN}:{PIPELINE[i][2]}" if i is not None and i < len(PIPELINE) else None
 
 
+def _kind(s: dict) -> str:
+    """"the session" (a /curate session) or "the run" (an execution) — for messages."""
+    return "the run" if runstate.is_execution(s) else "the session"
+
+
 def _run_cmd(s: dict, name: str) -> str:
-    return f"/{skill_for(name)} --run {s['run_id']}"
+    return f"/{skill_for(name)} {runstate.flag(s, skill_for(name))}"
 
 
 def _needs_generation(n: FunctionSpec) -> bool:
@@ -1887,7 +2359,7 @@ def require_problems(s: dict, name: str, env=None) -> list[str]:
     out: list[str] = []
     if name == "skeleton":
         if not (s.get("user_request") or "").strip() and spec is None:
-            out.append(f"no sketch — start a run with /{skill_for('skeleton')} --from <sketch file>")
+            out.append(f"no sketch — start a session with /{skill_for('skeleton')} --from <sketch file>")
         return out
     if spec is None or not spec.nodes:
         out.append(f"no approved skeleton — run {_run_cmd(s, 'skeleton')}")
@@ -1938,19 +2410,39 @@ def require_problems(s: dict, name: str, env=None) -> list[str]:
         approvals = [i for i, h in enumerate(hist) if h.get("gate") == 4 and h.get("decision") in ("approve", "copied")]
         if not approvals or _superseded_by(hist, approvals[-1], 4):
             out.append(f"Gate 4 has not been approved for the current bundle — run {_run_cmd(s, 'emit')}")
-        elif s.get("deploy_choice") != "yes" and hist[approvals[-1]].get("deploy") == "pending":
+        elif s.get("deploy_choice") not in ("yes", "pegasus") and hist[approvals[-1]].get("deploy") == "pending":
             out.append('the user has not confirmed starting this run yet ("Start this run?" → Yes, then '
-                       f"spec.py confirm-start --run {s['run_id']})")
-        elif s.get("deploy_choice") != "yes":
-            out.append("Gate 4 was approved without deploying; to deploy this bundle, start a new run "
-                       f"from it: /{PLUGIN}:curate --start-at deploy --from-run {s['run_id']}")
+                       f"spec.py confirm-start {runstate.flag(s)})")
+        elif s.get("deploy_choice") not in ("yes", "pegasus"):
+            out.append("Gate 4 was approved without deploying; to deploy this version, start a run of it: "
+                       f"/{PLUGIN}:curate --start-at deploy --workflow {s.get('workflow_id') or '<workflow-id>'}")
         v = s.get("validation") or {}
-        if not v.get("ok") or v.get("spec_hash") != spec_hash(s["spec"]):
-            out.append(f"no validated bundle for the current spec — run {_run_cmd(s, 'emit')}")
-        if not s.get("bundle_hash"):
-            out.append(f"no bundle hash was recorded at Gate 4 — approve Gate 4 again ({_run_cmd(s, 'emit')})")
+        if runstate.is_execution(s):  # a standalone run: its version, unchanged
+            out += _version_problems(s)
+        if s.get("workflow_id"):  # versioned: the approved version and the bundle built from it
+            if runstate.is_execution(s):
+                pass
+            elif not v.get("ok") or v.get("spec_hash") != spec_hash(s["spec"]):
+                out.append(f"no validated workflow draft for the current spec — run {_run_cmd(s, 'emit')}")
+            ex = s.get("execution") or {}
+            if s.get("deploy_choice") == "yes":
+                import execution as X
+                if (p := X.check(s)):
+                    out.append(f"{p} ({_run_cmd(s, 'emit')})")
+            elif s.get("deploy_choice") == "pegasus" and ex.get("target") != "pegasus":
+                out.append("no Pegasus run was opened at Gate 4 — approve Gate 4 again with "
+                           "--deploy pegasus")
+            return out
+        import execution as X
+        out.append(X.pre_version(s) if s.get("bundle_dir") else
+                   f"no approved workflow version — run {_run_cmd(s, 'emit')} and approve Gate 4")
         return out
     if name == "monitor":
+        if s.get("deploy_choice") == "pegasus":
+            peg = s.get("pegasus") or {}
+            if not (peg.get("steps") or {}).get("launch", {}).get("ok"):
+                out.append(f"nothing to monitor: the Pegasus run was not started — run {_run_cmd(s, 'deploy')}")
+            return out
         dep = s.get("deploy") or {}
         if not (dep.get("steps") or {}).get("invoke", {}).get("ok") or not dep.get("invocation_id"):
             out.append(f"nothing to monitor: the workflow was not started — run {_run_cmd(s, 'deploy')}")
@@ -1961,27 +2453,47 @@ def require_problems(s: dict, name: str, env=None) -> list[str]:
             if mon.get("result") not in ("success", "success_unconfirmed"):
                 out.append("the deployed run has not been confirmed to work (monitor result "
                            f"{mon.get('result') or 'none'}) — run {_run_cmd(s, 'monitor')}")
+        if s.get("deploy_choice") == "pegasus" and s.get("pegasus"):
+            mon = s.get("monitor") or {}
+            if mon.get("result") != "success":
+                out.append("the Pegasus run has not been confirmed to work (monitor result "
+                           f"{mon.get('result') or 'none'}) — run {_run_cmd(s, 'monitor')}")
         v = s.get("validation") or {}
+        what = "workflow draft" if s.get("workflow_id") or s.get("draft_dir") else "bundle"
+        if runstate.is_execution(s):
+            if not s.get("monitor"):
+                out.append(f"this run was not monitored — run {_run_cmd(s, 'monitor')}")
+            return out
         if not v.get("ok"):
-            out.append(f"no validated bundle — run {_run_cmd(s, 'emit')}")
+            out.append(f"no validated {what} — run {_run_cmd(s, 'emit')}")
         elif v.get("spec_hash") != spec_hash(s["spec"]):
-            out.append(f"the bundle is older than the spec — run {_run_cmd(s, 'emit')} again")
+            out.append(f"the {what} is older than the spec — run {_run_cmd(s, 'emit')} again")
         return out
     raise InputError(f"unknown stage {name!r}")
 
 
+def _version_problems(s: dict) -> list[str]:
+    import ids
+    vdir = Path(s.get("version_dir") or "")
+    if not (vdir / "workflow.yml").is_file():
+        return [f"the version {s.get('workflow_id')} is missing ({vdir})"]
+    if ids.version_hash(vdir) != s.get("version_hash"):
+        return [f"the version {s.get('workflow_id')} changed after it was published; it cannot be deployed"]
+    return []
+
+
 def cmd_require(args) -> dict:
-    s = load_state(args.run)
+    s = load_state(args.session)
     problems = require_problems(s, args.stage)
     return {"ok": not problems, "stage": args.stage, "run_stage": s["stage"], "problems": problems,
             "next_skill": next_skill(s)}
 
 
 def cmd_next(args) -> dict:
-    s = load_state(args.run)
+    s = load_state(args.session)
     skill = next_skill(s)
     out = {"ok": True, "stage": s["stage"], "next_skill": skill,
-           "command": f"/{skill} --run {s['run_id']}" if skill else None}
+           "command": f"/{skill} {runstate.flag(s, skill)}" if skill else None}
     if s["stage"] == "stopped":
         out.update(resume_commands(s))
     return out
@@ -1990,37 +2502,45 @@ def cmd_next(args) -> dict:
 def _clear_from(s: dict, name: str) -> list[str]:
     cleared = [f for f in STAGE_OUTPUTS[name] if s.get(f) not in (None, {}, [])]
     for f in STAGE_OUTPUTS[name]:
+        if f in OPTIONAL_OUTPUTS and f not in s:
+            continue  # never added to runs that never had it (FaaSr-only states stay as they were)
         s[f] = _EMPTY.get(f, None) if f in _EMPTY else None
     return cleared
 
 
 def cmd_begin(args) -> dict:
     """Start (or resume, or rewind to) a stage. Every stage skill calls this first."""
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     name = args.stage
     target = STAGE_NAMES.index(name)
     cur = _current_index(s)
     if cur is None:
-        raise InputError(f"run is at stage {s['stage']!r}, which no stage skill owns")
+        raise InputError(f"{runstate.handle(s)} is at stage {s['stage']!r}, which no stage skill owns")
     first_value = PIPELINE[target][1][0]
+    if runstate.is_execution(s) and target < STAGE_NAMES.index("deploy"):
+        return {"ok": False, "mode": "refused", "stage": s["stage"],
+                "error": f"{runstate.handle(s)} is a run of {s.get('workflow_id')}: it only deploys, "
+                         f"monitors and reports (Gate 5). To change the workflow, start from the session that approved "
+                         f"it: /{PLUGIN}:curate --start-at {name} --from-run <session_id>"}
 
     if cur < target:
-        here = f"/{next_skill(s) or skill_for(STAGE_NAMES[cur])} --run {s['run_id']}"
+        skill = next_skill(s) or skill_for(STAGE_NAMES[cur])
+        here = f"/{skill} {runstate.flag(s, skill)}"
         if s["stage"].startswith("gate"):
             n = s["stage"][4:]
             how = f"it is waiting at Gate {n}. Approve Gate {n} first: {here}"
         else:
             how = f"it is at stage {s['stage']}. Run {here} first"
         return {"ok": False, "mode": "refused", "stage": s["stage"],
-                "error": f"the run has not reached {name} yet: {how}"}
+                "error": f"{_kind(s)} has not reached {name} yet: {how}"}
 
     if cur > target:
         cost = (f"going back to {name} uses one revision round ({s['iteration']} of "
                 f"{s['max_iterations']} used) and redoes {name} and every stage after it")
         if not args.rewind:
             return {"ok": False, "mode": "refused", "stage": s["stage"], "needs_confirmation": True,
-                    "error": f"the run is already past {name} (stage {s['stage']}). {cost[0].upper()}"
+                    "error": f"{_kind(s)} is already past {name} (stage {s['stage']}). {cost[0].upper()}"
                              f"{cost[1:]}. Ask the user first; only if they agree, run begin again "
                              "with --rewind --confirmed"}
         if s["iteration"] >= s["max_iterations"]:
@@ -2066,15 +2586,15 @@ def cmd_begin(args) -> dict:
                 "error": "; ".join(problems)}
     s["begun"] = name
     if mode == "rewind":
-        snapshot_history(run, s, f"rewind-{name}")
-    save_state(run, s)
+        snapshot_history(session, s, f"rewind-{name}")
+    save_state(session, s)
     return {"ok": True, "mode": mode, "stage": s["stage"], "cleared": cleared,
             "iteration": s["iteration"], "next_skill": next_skill(s)}
 
 
 def cmd_end(args) -> dict:
-    run = Path(args.run)
-    s = load_state(run)
+    session = Path(args.session)
+    s = load_state(session)
     if args.stage != "generate":
         raise InputError("only the generate stage has an explicit end")
     spec = spec_of(s.get("spec"))
@@ -2084,7 +2604,7 @@ def cmd_end(args) -> dict:
         return {"ok": False, "pending": pending,
                 "error": f"function(s) {', '.join(pending)} have no final status yet; finish them first"}
     s["stage"] = "gate3"
-    save_state(run, s)
+    save_state(session, s)
     return {"ok": True, "stage": "gate3",
             "summary": {k: v.get("status") for k, v in mga.items()}}
 
@@ -2142,10 +2662,13 @@ def resume_commands(s: dict) -> dict:
     """How to pick a stopped run up again."""
     stopped_from = s.get("stopped_from") or ""
     i = stage_index(stopped_from)
-    out = {"resume_command": f"/curate-skills:curate --resume {s['run_id']}",
+    out = {"resume_command": f"/curate-skills:curate --resume {runstate.handle(s)}",
            "stopped_from": stopped_from}
     if i is not None and i < len(PIPELINE):
-        out["resume_stage_command"] = f"/{PLUGIN}:{PIPELINE[i][2]} --run {s['run_id']}"
+        out["resume_stage_command"] = f"/{PLUGIN}:{PIPELINE[i][2]} {runstate.flag(s, PIPELINE[i][2])}"
+    out["stop_message"] = runstate.stop_message(s, out.get("resume_stage_command"),
+                                                f"to run just the {PIPELINE[i][0]} stage"
+                                                if out.get("resume_stage_command") else "")
     return out
 
 
@@ -2172,7 +2695,7 @@ def gate1_question(s: dict) -> str:
     return "\n".join([f"{spec.name}", "", *blocks, "", *[g.strip() for g in graph], "", q])
 
 
-def show_gate(s: dict, gate: int) -> str:
+def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
     out: list[str] = []
     if gate == 1:
         draft = s.get("skeleton_draft") or {}
@@ -2204,21 +2727,23 @@ def show_gate(s: dict, gate: int) -> str:
         if spec.data_flow:
             out += ["", "Data flow:"] + [f"- `{d.file}`: {d.from_node} → {d.to_node}" for d in spec.data_flow]
         ext = external_inputs(spec)
-        out += ["", "Files you must provide (S3):"] + (
-            [f"- `{e['s3_path']}` — {e['description']}" for e in ext] or ["- none"])
+        # no target yet (Gate 4 chooses it): the file names only, not where a target keeps them
+        out += ["", "Files you must provide before a run (where they go depends on the target chosen at Gate 4):"] + (
+            [f"- `{e['file']}` — {e['description']}" for e in ext] or ["- none"])
         if s.get("repairs"):
             out += ["", "Automatic repairs:"] + [f"- {r}" for r in s["repairs"]]
-        problems = check_spec(spec)
+        problems = check_spec(spec, kept_from(s))
         if problems:
             out += ["", "Check:"] + [f"- **{p['severity']}**: {p['message']}" for p in problems]
         out += ["", "### Assumptions", "",
                 "Readings of the sketch the design relies on (to change one, ask for it as a change):"]
-        out += assumption_lines(spec) or ["- none"]
+        out += date_range_lines(spec) + (assumption_lines(spec) or ["- none"])
         return "\n".join(out)
     if gate == 3:
         mga = s.get("mga") or {}
-        out += [f"## Gate 3 — Code  (iteration {s['iteration']}/{s['max_iterations']}, "
-                f"stub tests: {s['stubtest_mode']})", "", "```text"]
+        kept_warn = kept_code_warnings(spec, kept_from(s))
+        parity = ", stub tests: parity" if s.get("stubtest_mode") == "parity" else ""  # developer-only mode
+        out += [f"## Gate 3 — Code  (iteration {s['iteration']}/{s['max_iterations']}{parity})", "", "```text"]
         for n in order:
             m = mga.get(n.name, {})
             status = STATUS_LABELS.get(m.get("status"), m.get("status") or "pending")
@@ -2230,6 +2755,10 @@ def show_gate(s: dict, gate: int) -> str:
                     f"  code: {len((n.code or '').splitlines())} lines · {_code_path(s, n.name)}"]
             if m.get("status") in ("reused", "reused_failed"):
                 out.append("  kept (not regenerated)")
+            if n.name in kept_warn:
+                out.append(f"  ! {kept_warn[n.name]}")
+            for f in m.get("empty_external_inputs") or []:
+                out.append(f"  ! ran on an EMPTY stand-in for external input {f}; provide a real file")
             if m.get("status") in ("failed", "reused_failed", "external_only") and m.get("last_output_tail"):
                 out += ["  last test lines:"] + [f"    {l}" for l in _last_lines(m["last_output_tail"], 3)]
             coded = (m.get("assumptions") or [])
@@ -2248,8 +2777,16 @@ def show_gate(s: dict, gate: int) -> str:
                     f"   in:  {_plain_names(n.inputs)}",
                     f"   out: {_plain_names(n.outputs)}", ""]
         out[-1] = "```"
-        out += ["", "```", *dag_lines(spec), "```", "", f"- bundle: `{s.get('bundle_dir')}`",
-                f"- validation: {'passed' if v.get('ok') else 'FAILED'} (level `{v.get('level')}`)"]
+        if s.get("draft_dir") or s.get("workflow_id"):  # Gate 4 approves the draft; bundles come after
+            faasr_v = v.get("faasr") or {}
+            out += ["", "```", *dag_lines(spec), "```", "",
+                    f"- workflow draft: `{s.get('version_dir') or s.get('draft_dir')}`; approving publishes it as "
+                    "the next version (each target's bundle is built from it afterwards)",
+                    f"- workflow name: `{s.get('workflow_name') or '(not set: the spec name is used)'}`",
+                    f"- validation: {'passed' if v.get('ok') else 'FAILED'} — {v.get('level')}"]
+        else:
+            out += ["", "```", *dag_lines(spec), "```", "", f"- workflow draft: none yet — run {_run_cmd(s, 'emit')}",
+                    f"- validation: {'passed' if v.get('ok') else 'FAILED'} (level `{v.get('level')}`)"]
         if v.get("error"):
             out.append(f"- error: {v['error']}")
         missing = [n.name for n in spec.nodes if not n.code]
@@ -2258,32 +2795,191 @@ def show_gate(s: dict, gate: int) -> str:
         failed = [k for k, m in (s.get("mga") or {}).items() if m.get("status") in ("failed", "reused_failed")]
         if failed:
             out.append(f"- functions whose stub test failed: {', '.join(failed)}")
-        out.append(f"- deploying: {DEPLOY_ADVICE}")
-        ext = external_inputs(spec)
-        out += ["", "Input files you must provide in S3 (none = nothing to do):"] + (
-            [f"- `{e['s3_path']}` — {e['description']}" for e in ext] or ["- none"])
-        out += ["", "### Deploy would write", "", "If you choose **Approve & deploy** (nothing is written now; "
-                "the deploy asks before each step):", ""] + deploy_plan(s)
-        out += ["", "Files in the bundle:"] + (bundle_files(s.get("bundle_dir")) or ["- none yet"])
+        out += ["", "### Where it can run", "", *faasr_lines(s), "", *pegasus_lines(s)]
+        if detailed:  # the review file: every file, as each target's preflight will list it
+            import execution as X
+            if X.is_versioned(s) and s.get("run_dir"):  # from the FaaSr build of the draft, not spec names
+                try:
+                    base = "file://" + str(X.source_dir(s, s["run_dir"]).resolve()) + "/"
+                    ext = [{"s3_path": e["s3_path"],
+                            "description": f"tested with `{e['location'].removeprefix(base)}`"}
+                           for e in X.faasr_built(s, s["run_dir"])["external_inputs"]]
+                except X.ExecutionError as e:
+                    ext = [{"s3_path": "(cannot be built for FaaSr)", "description": str(e)}]
+            else:
+                ext = external_inputs(spec)
+            out += ["", "## Full details", "", "Input files you must provide for **FaaSr**, in S3 (none = nothing to do; "
+                    "for Pegasus, see its section below):"] + (
+                [f"- `{e['s3_path']}` — {e['description']}" for e in ext] or ["- none"])
+            out += ["", "### Deploy would write", "", f"If you choose **{FAASR_OPTION}** (nothing is written now; "
+                    "the deploy asks before each step):", ""] + deploy_plan(s)
+            out += ["", "### Pegasus run would write", ""] + pegasus_lines(s, detailed=True)
+            out += ["", "Files in the workflow draft (what Gate 4 approves):"] + (
+                bundle_files(s.get("version_dir") or s.get("draft_dir")) or ["- none yet"])
         return "\n".join(out)
     if gate == 5:
+        if runstate.is_execution(s):
+            return execution_summary_md(s)
         return "\n".join([summary_md(s), "", *save_preview(s)])
     raise InputError("--gate must be 1-5")
 
 
 def deploy_plan(s: dict) -> list[str]:
     """Gate 4's "Deploy would write" (deploy.plan_lines: local, read-only)."""
-    run = s.get("run_dir")
-    if not run or not s.get("bundle_dir"):
-        return ["- (no bundle yet)"]
+    session = s.get("run_dir")
+    if not session or not (s.get("draft_dir") or s.get("workflow_id")):
+        return ["- (no workflow draft yet)"]
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import deploy as D
-        return D.plan_lines(run)
+        return D.plan_lines(session)
     except Exception as e:  # noqa: BLE001 — informational; the deploy preflight checks everything
         return [f"- (could not work it out: {e})"]
 
 
+def _pegasus():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pegasus_target as P
+    return P
+
+
+IMAGE_FROM_GATE4 = "chosen at Gate 4, this run only"
+IMAGE_FROM_START = 'chosen at "Start this run?", this run only'
+
+
+def pegasus_plan(s: dict) -> dict:
+    """The Pegasus target for this run (pegasus_target.plan: local, read-only)."""
+    P = _pegasus()
+    return P.plan(s, P.effective(s))
+
+
+def _check_image(s: dict, addr: str) -> tuple[dict, dict]:
+    """(the run's Pegasus settings with `addr` as its image, images.check_image's result).
+    The image is checked for the runtime and host of the current settings; never saved there."""
+    P = _pegasus()
+    import images
+    st = P.effective({**s, "pegasus": None})
+    chk = images.check_image(addr, st["runtime"], st["host"])
+    if chk["ok"]:
+        st.update(image=chk["image"], image_source="this run only")
+    return st, chk
+
+
+def pegasus_choice(s: dict, image: str | None, source: str) -> dict | None:
+    """Checks for deploy_choice "pegasus" (with the run's own image, if given); returns the
+    state.pegasus record to set (None without an image). Raises InputError with the reasons."""
+    P = _pegasus()
+    if image:
+        st, chk = _check_image(s, image)
+        if not chk["ok"]:
+            raise InputError(chk["error"])
+    else:
+        st = P.effective({**s, "pegasus": None})
+    p = P.plan(s, st)
+    if not p["ok"]:
+        raise InputError("this workflow cannot run on Pegasus: " + " | ".join(p["problems"]))
+    return {"image_choice": st["image"], "image_source": source} if image else None
+
+
+def cmd_pegasus_image(args) -> dict:
+    """Read-only: check an image address for a Pegasus run (Gate 4's or "Start this run?"'s
+    "different image" option) and show the Pegasus summary with it, package warnings included."""
+    s = load_state(args.session)
+    P = _pegasus()
+    import images
+    st, chk = _check_image(s, args.image)
+    if not chk["ok"]:
+        return {"ok": False, "error": chk["error"], "accepted": images.accepted(st["runtime"])}
+    p = P.plan(s, st)
+    return {"ok": p["ok"], "image": chk["image"], "summary": "\n".join(P.summary_lines(s, st, p)),
+            "problems": p.get("problems") or [], "question": f"Run on Pegasus with {chk['image']}?",
+            "header": "Image", "options": IMAGE_CONFIRM_OPTIONS}
+
+
+IMAGE_CONFIRM_OPTIONS = ["Yes, use this image", "Choose another image", "Back"]
+
+
+def pegasus_lines(s: dict, detailed: bool = False) -> list[str]:
+    """Gate 4's Pegasus summary (detailed: the full "would write" lines, for the review file).
+    Local and read-only."""
+    if not s.get("spec"):
+        return ["- (no spec yet)"]
+    try:
+        P = _pegasus()
+        st = P.effective(s)
+        return P.plan_lines(s, st) if detailed else P.summary_lines(s, st)
+    except Exception as e:  # noqa: BLE001 — informational; approve --deploy pegasus checks again
+        return [f"- Pegasus: (could not work it out: {e})"]
+
+
+def faasr_lines(s: dict) -> list[str]:
+    """Gate 4's FaaSr summary: repo, branch, deploy name, inputs to provide (a count). Local only."""
+    session = s.get("run_dir")
+    import execution as X
+    advice = f"- deploying: {DEPLOY_ADVICE}"
+    if session and X.is_versioned(s):  # built in memory from the draft (or the approved version)
+        faasr_v = (s.get("validation") or {}).get("faasr") or {}
+        if faasr_v.get("ok") is False and not X.stale_draft(s):  # emit's validation already refused it
+            return ["**FaaSr (cloud)**: **cannot run on FaaSr:**"] + [f"- {p}" for p in faasr_v.get("problems")
+                                                                        or [faasr_v.get("error")]]
+        try:
+            n_in = len(X.faasr_built(s, session)["external_inputs"])
+        except X.ExecutionError as e:
+            return ["**FaaSr (cloud)**: **cannot run on FaaSr:**"] + [f"- {p}" for p in e.problems]
+    else:
+        n_in = len(external_inputs(spec_of(s["spec"]))) if s.get("spec") else 0
+    inputs = "- input files you must provide in S3: " + (f"{n_in} (listed in the full review)" if n_in else "none")
+    if not session or not X.is_versioned(s):
+        return ["**FaaSr (cloud)**: (no workflow draft yet)", inputs, advice]
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import deploy as D
+        g = D.gate4_summary(session)
+    except Exception as e:  # noqa: BLE001 — informational; the deploy preflight checks everything
+        return [f"**FaaSr (cloud)**: (could not work it out: {e})", inputs, advice]
+    out = [f"**FaaSr (cloud)**: repo `{g['user']}/{g['repo']}`, branch `{g['branch']}`, deploys as `{g['name']}`"
+           + (f" (as `{g['if_dropped']}` if you drop it as a duplicate)" if g.get("if_dropped") else ""),
+           inputs, advice]
+    if g["unset"]:
+        out.append(f"- not set yet in your deploy settings: {', '.join(g['unset'])}")
+    return out
+
+
+def gate4_options(s: dict | None = None) -> list[str]:
+    """Gate 4's options. The Pegasus one names where it would run and its image. When the
+    workflow can run on Pegasus, a "different image" option takes the place of Stop (typed
+    instead, as the question says)."""
+    peg, available = pegasus_option(s)
+    if available:
+        return [FAASR_OPTION, peg, _pegasus().DIFFERENT_IMAGE_OPTION, "Approve, no deploy"]
+    return [FAASR_OPTION, peg, "Approve, no deploy", "Stop here"]
+
+
+def pegasus_option(s: dict | None) -> tuple[str, bool]:
+    """(the Pegasus option's label, whether the workflow can run on Pegasus): Gate 4 and "Start
+    this run?" offer "a different image" only when it can. When it cannot, the label says why in
+    a few words ("Approve & run on Pegasus (not available: <reason>)"); choosing it still gives the
+    full error."""
+    try:
+        P = _pegasus()
+        st = P.effective(s or {})
+        if not (s and s.get("spec")):
+            return P.option_label(st), False
+        p = P.plan(s, st)
+        if p["ok"]:
+            return P.option_label(st), True
+        return f"Approve & run on Pegasus (not available: {short_reason((p.get('problems') or [''])[0])})", False
+    except Exception:  # noqa: BLE001 — never block the question on the label
+        return GATE_OPTIONS[4][1], False
+
+
+def short_reason(problem: str, limit: int = 70) -> str:
+    """A problem's first clause, at most `limit` characters, for an option label."""
+    text = " ".join(str(problem or "unknown reason").split()).split(": ")[0].rstrip(".")
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+FAASR_OPTION = "Approve & deploy to FaaSr (cloud)"
 DEPLOY_ADVICE = ("Placeholders are filled from your settings at deploy; run "
                  "`/curate-skills:curate-doctor --deploy --online` if you haven't.")
 
@@ -2294,7 +2990,12 @@ def _rank_tag(n: FunctionSpec, gap: str = " ") -> str:
 
 
 def _plain_names(items) -> str:
-    return ", ".join(i.name for i in items) or "—"
+    """File names, with how a step reads them when it is not one file: (folder), (all copies)."""
+    def one(i) -> str:
+        tag = " (folder)" if getattr(i, "kind", "file") == "folder" else \
+            " (all copies)" if getattr(i, "read", None) == "all" else ""
+        return i.name + tag
+    return ", ".join(one(i) for i in items) or "—"
 
 
 def _first_sentence(text: str) -> str:
@@ -2309,8 +3010,8 @@ def _last_lines(text: str, n: int) -> list[str]:
 
 
 def _code_path(s: dict, name: str) -> str:
-    run = Path(s.get("run_dir") or "")
-    path = run / "functions" / name / f"{name}.py"
+    session = Path(s.get("run_dir") or "")
+    path = session / "functions" / name / f"{name}.py"
     try:
         return os.path.relpath(path, s.get("project_dir") or os.getcwd())
     except ValueError:
@@ -2331,10 +3032,22 @@ def full_code(s: dict) -> str:
 
 def gate_marker(s: dict, gate: int) -> str:
     """The last line of every gate display: lets a check confirm the content was printed."""
-    return f"— end of Gate {gate} · run {s.get('run_id')} —"
+    return f"— end of Gate {gate} · {_kind(s).split()[1]} {runstate.handle(s)} —"
 
 
 BUNDLE_SKIP = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|\._[^/]*|__pycache__(/.*)?)$")
+
+
+def date_range_lines(spec: WorkflowSpec) -> list[str]:
+    """Gate 2: the dated data each step uses, as explicit ranges, with the day they were read."""
+    if not spec.resolved_on and not spec.date_ranges:
+        return []  # resolved before ranges were recorded
+    out = ["", f"**Date ranges** (read on {spec.resolved_on or '—'}, taken as today)"]
+    for r in spec.date_ranges:
+        said = f' ("{r.phrase}")' if r.phrase else ""
+        src = f"; source: {r.source}" if r.source else ""
+        out.append(f"- `{r.name}`: {r.start} – {r.end}{said}; used by {', '.join(r.nodes) or '—'}{src}")
+    return out if spec.date_ranges else out + ["- none: no step downloads or filters dated data"]
 
 
 def assumption_lines(spec: WorkflowSpec) -> list[str]:
@@ -2365,15 +3078,23 @@ def save_preview(s: dict) -> list[str]:
         spec = spec_of(s.get("spec"))
         cat = C.Catalog(Path(s["catalog_dir"]).expanduser())
         fns = C.save_functions(cat, spec, s, only_verified=True, dry_run=True)
-        wf = C.save_workflow(cat, spec, dry_run=True)
+        wf = C.save_workflow(cat, spec, dry_run=True, workflow_id=s.get("workflow_id"),
+                             content_hash=s.get("workflow_content_hash"))
         blocked = C.deployed_run_problem(s)
     except Exception as e:  # noqa: BLE001 — the preview is informational; finalize runs the real dry runs
         return out + [f"- (could not preview: {type(e).__name__}: {e})"]
     out += ["", "Functions (only verified ones are saved):"]
     out += [f"- `{x['name']}` — would be stored (keywords: {', '.join(x['keywords'])})" for x in fns["stored"]]
     out += [f"- `{x['name']}` — skipped: {x['reason']}" for x in fns["skipped"]]
-    out += ["", f"Workflow `{spec.name}`: " + ("would update the entry with the same name" if wf.get("updated")
-                                             else "would be a new entry")]
+    if not wf.get("workflow_id"):
+        line = "no published version to store (Gate 4 approval publishes it)"
+    elif wf.get("already_in_catalog"):
+        line = f"`{wf['workflow_id']}` is already in the catalog; nothing new is stored"
+    elif wf.get("ok"):
+        line = f"would be stored as `{wf['workflow_id']}` (the version Gate 4 published)"
+    else:
+        line = f"cannot be stored: {wf.get('error')}"
+    out += ["", f"Workflow `{spec.name}`: {line}"]
     if blocked:
         out += ["", f"**Saving is refused for now:** {blocked}"]
     return out
@@ -2387,11 +3108,15 @@ def summary_md(s: dict) -> str:
     mga = s.get("mga") or {}
     v = s.get("validation") or {}
     out = [f"## Run summary — {spec.name}", "", spec.description or "", "",
-           f"- run: `{s['run_id']}` (stage `{s['stage']}`, {s['iteration']} revision round(s))",
-           f"- settings: catalog `{s['catalog_dir']}`, MGA retries {s['mga_max_retries']}, "
-           f"stub tests `{s['stubtest_mode']}`",
-           f"- bundle: `{s.get('bundle_dir')}` — validation "
-           f"{'passed' if v.get('ok') else 'not passed'} (level `{v.get('level')}`)", "",
+           f"- session: `{s['run_id']}` (stage `{s['stage']}`, {s['iteration']} revision round(s))",
+           f"- settings: catalog `{s['catalog_dir']}`, MGA retries {s['mga_max_retries']}"
+           + (", stub tests `parity`" if s.get("stubtest_mode") == "parity" else ""),
+           *([f"- workflow: `{s['workflow_id']}` (`{s.get('version_dir')}`)"
+              + (f"; execution `{(s.get('execution') or {}).get('reference')}`" if s.get("execution") else "")
+              + f" — validation {'passed' if v.get('ok') else 'not passed'} (level `{v.get('level')}`)"]
+             if s.get("workflow_id") else
+             [f"- workflow: no approved version — validation "
+              f"{'passed' if v.get('ok') else 'not passed'} (level `{v.get('level')}`)"]), "",
            "| Function | Source | Rank | Stub test | Attempts | Lines | Deps | Secrets |",
            "|---|---|---|---|---|---|---|---|"]
     for name in topo_order(spec):
@@ -2402,8 +3127,14 @@ def summary_md(s: dict) -> str:
                    f"{', '.join(n.dependencies) or '—'} | {', '.join(n.secrets) or '—'} |")
     out += ["", "```", *dag_lines(spec), "```"]
     ext = external_inputs(spec)
-    out += ["", "Input files you must provide in S3 (none = nothing to do):"] + (
-        [f"- `{e['s3_path']}` — {e['description']}" for e in ext] or ["- none"])
+    target = ((s.get("execution") or {}).get("target")
+              or {"yes": "faasr", "pegasus": "pegasus"}.get(s.get("deploy_choice") or ""))
+    if target == "faasr":
+        out += ["", "Input files you must provide in S3 (none = nothing to do):"] + (
+            [f"- `{e['s3_path']}` — {e['description']}" for e in ext] or ["- none"])
+    else:  # Pegasus, or not run: where an input goes is the target's
+        out += ["", "Input files you must provide (none = nothing to do):"] + (
+            [f"- `{e['file']}` — {e['description']}" for e in ext] or ["- none"])
     coded = [(nm, a) for nm in topo_order(spec) for a in (mga.get(nm) or {}).get("assumptions") or []]
     if spec.assumptions or spec.presentation_assumptions or coded:  # only what Gates 2 and 3 showed
         out += ["", "Assumptions (shown at Gates 2 and 3):"] + assumption_lines(spec)
@@ -2423,8 +3154,32 @@ def summary_md(s: dict) -> str:
     return "\n".join(out)
 
 
+def execution_summary_md(s: dict) -> str:
+    """Gate 5 of a standalone run: what ran and how it went. Nothing is saved: the version
+    was published (and saved to the catalog) by the run that approved it."""
+    ex = s.get("execution") or {}
+    target = {"faasr": "FaaSr (GitHub Actions)", "pegasus": "Pegasus"}.get(ex.get("target"), ex.get("target") or "—")
+    out = [f"## Run — `{runstate.handle(s)}`", "",
+           f"- version: `{s.get('workflow_id')}` (`{s.get('version_dir')}`), built with the spec from "
+           f"{s.get('spec_from') or '—'}",
+           f"- target: {target}" + (f"; bundle `{ex.get('bundle_dir')}`" if ex.get("bundle_dir") else "")]
+    dep = s.get("deploy") or {}
+    if dep.get("deploy_name"):
+        out.append(f"- deployment: `{dep['deploy_name']}`, invocation `{dep.get('invocation_id') or '—'}`")
+    peg = s.get("pegasus") or {}
+    if peg.get("name"):
+        out.append(f"- Pegasus workflow: `{peg['name']}` on {peg.get('host') or 'this machine'}")
+    mon = s.get("monitor") or {}
+    out += ["", mon.get("summary") or f"Monitor result: {mon.get('result') or 'none'}"]
+    if mon.get("result") == "success_unconfirmed":
+        out.append("- Unconfirmed match " + ("**accepted** by the user" if mon.get("accepted")
+                                             else "**not accepted yet** (Gate 5 asks first)"))
+    out += ["", "Nothing is saved to the catalog: this version was published by the run that approved it."]
+    return "\n".join(out)
+
+
 def cmd_summary(args) -> dict:
-    return {"ok": True, "markdown": summary_md(load_state(args.run))}
+    return {"ok": True, "markdown": summary_md(load_state(args.session))}
 
 
 def _cut(text: str, n: int) -> str:
@@ -2435,13 +3190,14 @@ def _cut(text: str, n: int) -> str:
 GATE_QUESTION = {1: "Approve this skeleton (the steps and their order)?",
                  2: "Approve the reuse decisions, files and data flow?",
                  3: "Approve the generated code?",
-                 4: "Approve this FaaSr bundle, and deploy it?",
+                 4: 'Approve this workflow, and where should it run? (type "stop" to stop here)',
                  5: "Save to the catalog?"}
 
 
 GATE_OPTIONS = {1: ["Approve", "Stop here"], 2: ["Approve", "Stop here"],
                 3: ["Approve", "Show the full code", "Stop here"],
-                4: ["Approve & deploy", "Approve, no deploy", "Stop here"],
+                4: [FAASR_OPTION, "Approve & run on Pegasus (this machine · docker:///python:3.12-slim)",
+                    "Approve, no deploy", "Stop here"],  # set per call: gate4_options(s)
                 5: ["Save functions", "Save workflow", "Save both", "Don't save"]}
 
 
@@ -2450,9 +3206,9 @@ def cmd_show(args) -> dict:
     gate's marker line), also written to <run>/review/gate<N>.md (`review_line`). The question is
     short: `question`, `header`, `options` (no previews; "Other" requests changes). --full (Gate 3):
     every function's code verbatim, for the "Show the full code" option."""
-    s = load_state(args.run)
+    s = load_state(args.session)
     marker = gate_marker(s, args.gate)
-    review = Path(args.run) / "review" / f"gate{args.gate}.md"
+    review = Path(args.session) / "review" / f"gate{args.gate}.md"
     if getattr(args, "full", False):
         if args.gate != 3:
             raise InputError("--full is only for Gate 3")
@@ -2460,12 +3216,17 @@ def cmd_show(args) -> dict:
     else:
         md = show_gate(s, args.gate) + "\n\n" + marker
         review.parent.mkdir(parents=True, exist_ok=True)
-        review.write_text(md + ("\n\n" + full_code(s) if args.gate == 3 else "") + "\n")
+        # Gate 4's review file is the detailed version (every file each target would write).
+        full = show_gate(s, 4, detailed=True) + "\n\n" + marker if args.gate == 4 else md
+        review.write_text(full + ("\n\n" + full_code(s) if args.gate == 3 else "") + "\n")
+    if args.gate == 5 and runstate.is_execution(s):  # a report: nothing to decide, nothing is saved
+        return {"ok": True, "markdown": md, "marker": marker, "execution_run": True, "question": None,
+                "header": "Gate 5", "options": [], "review_file": str(review), "review_line": f"Full review: {review}"}
     q = GATE_QUESTION[args.gate] + ("" if args.gate == 5 else ' (Type in "Other" to request changes.)')
     if args.gate == 1 and not getattr(args, "full", False):
         q = gate1_question(s)  # the outline is in the question text too (not a preview)
     return {"ok": True, "markdown": md, "marker": marker, "question": q, "header": f"Gate {args.gate}",
-            "options": GATE_OPTIONS[args.gate], "review_file": str(review), "review_line": f"Full review: {review}"}
+            "options": gate4_options(s) if args.gate == 4 else GATE_OPTIONS[args.gate], "review_file": str(review), "review_line": f"Full review: {review}"}
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -2482,8 +3243,6 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("--config-catalog-dir")
         q.add_argument("--mga-retries")
         q.add_argument("--config-mga-retries")
-        q.add_argument("--stubtest-mode")
-        q.add_argument("--config-stubtest-mode")
         q.add_argument("--project-dir")
 
     init_flags(sub.add_parser("init"), True)
@@ -2496,13 +3255,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--functions-as", choices=["reuse", "seed"], help=argparse.SUPPRESS)  # old name
     sp.add_argument("--review", action="store_true")
     init_flags(sp, False)
-    sp = sub.add_parser("runs")
+    sp = sub.add_parser("runs", aliases=["sessions"])
     sp.add_argument("--project-dir")
     sub.add_parser("preflight")
 
     def with_run(name):
         q = sub.add_parser(name)
-        q.add_argument("--run", required=True)
+        runstate.add_session_flag(q, required=True, run_help=(
+            "a run's own stages (--start-at deploy): <workflow-id>/<run-id> or its id; a session id also works"))
         return q
 
     with_run("status")
@@ -2515,14 +3275,28 @@ def build_parser() -> argparse.ArgumentParser:
     with_run("toposort")
     q = with_run("approve")
     q.add_argument("--gate", type=int, required=True, choices=[1, 2, 3, 4])
-    q.add_argument("--deploy", choices=["yes", "no"],
-                   help="Gate 4 only: the user chose Approve & deploy (yes) or Approve, no deploy (no; default)")
+    q.add_argument("--deploy", choices=["yes", "pegasus", "no"],
+                   help="Gate 4 only: the user chose Approve & deploy to FaaSr (yes), Approve & run on "
+                        "Pegasus (pegasus) or Approve, no deploy (no; default)")
+    q.add_argument("--image", help="with --deploy pegasus: this run's own image (checked; settings unchanged)")
+    q.add_argument("--on-duplicate", choices=["keep", "drop"],
+                   help="Gate 4 only, when the draft is identical to an existing version: keep both, or drop the "
+                        "new one and use the existing version")
+    q = with_run("set-name")
+    q.add_argument("name")
+    q.add_argument("--new-version", action="store_true", help="the user confirmed: a new version of that workflow")
+    q.add_argument("--version-of", help="this run reuses that catalog workflow version (<name>-v<N>)")
     q = with_run("directive")
     q.add_argument("--gate", required=True, choices=["1", "2", "3", "4", "emit"])
     q.add_argument("--text", required=True)
     q.add_argument("--structural")
     with_run("set-cap").add_argument("--max", type=int, required=True)
-    with_run("confirm-start")
+    q = with_run("confirm-start")
+    q.add_argument("--deploy", choices=["yes", "pegasus"],
+                   help="--start-at deploy only: Yes, deploy to FaaSr (yes; default) or Yes, run on Pegasus (pegasus)")
+    q.add_argument("--image", help="with --deploy pegasus: this run's own image (checked; settings unchanged)")
+    with_run("pegasus-image").add_argument("--image", required=True,
+                                           help="check an image address for this run's Pegasus target (read-only)")
     with_run("set-stage").add_argument("--stage", required=True, choices=STAGES)
     sp = with_run("show")
     sp.add_argument("--gate", type=int, required=True, choices=[1, 2, 3, 4, 5])
@@ -2531,6 +3305,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("start")
     sp.add_argument("--at", required=True, choices=STAGE_NAMES)
     sp.add_argument("--from-run")
+    sp.add_argument("--workflow", help="--at deploy: a new run of this version (<name>-v<N>)")
     sp.add_argument("--from-bundle")
     sp.add_argument("--from-file")
     sp.add_argument("--sketch-file")
@@ -2551,11 +3326,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {
-    "init": cmd_init, "runs": cmd_runs, "preflight": cmd_preflight, "status": cmd_status, "prompt-context": cmd_prompt_context,
+    "init": cmd_init, "runs": cmd_runs, "sessions": cmd_runs, "preflight": cmd_preflight, "status": cmd_status, "prompt-context": cmd_prompt_context,
     "skeleton": cmd_skeleton, "apply-candidates": cmd_apply_candidates,
     "merge-resolved": cmd_merge_resolved, "check": cmd_check, "toposort": cmd_toposort,
-    "approve": cmd_approve, "directive": cmd_directive, "set-cap": cmd_set_cap,
+    "approve": cmd_approve, "set-name": cmd_set_name, "directive": cmd_directive, "set-cap": cmd_set_cap,
     "set-stage": cmd_set_stage, "confirm-start": cmd_confirm_start, "show": cmd_show, "summary": cmd_summary,
+    "pegasus-image": cmd_pegasus_image,
     "import": cmd_import, "start": cmd_start, "next": cmd_next, "require": cmd_require, "begin": cmd_begin,
     "end": cmd_end,
 }
@@ -2563,10 +3339,13 @@ COMMANDS = {
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if runstate.resolve_args(args, "session", getattr(args, "project_dir", None)):  # an id, <wid>/<rid> or a folder
+        return 2
     try:
-        # One lock per run around the whole command: every read-modify-write of
+        # One lock per session (or run) around the whole command: every read-modify-write of
         # state.json happens inside it.
-        with run_lock(getattr(args, "run", None) or "/nonexistent"):
+        # A session's current run is locked too (runstate.locked).
+        with runstate.locked(getattr(args, "session", None) or "/nonexistent"):
             result = COMMANDS[args.cmd](args)
     except (InputError, OSError, ValidationError) as e:
         print(json.dumps({"ok": False, "error": str(e), **getattr(e, "details", {})}, indent=2))

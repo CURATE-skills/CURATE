@@ -12,7 +12,10 @@ FIX = Path(__file__).parent / "fixtures" / "e2-stages"
 
 
 def state(run):
-    return json.loads((Path(run) / "state.json").read_text())
+    """The run's state as the scripts see it (runstate.load: a session's state with its
+    current run's records in it)."""
+    import runstate
+    return runstate.load(run)
 
 
 def tree_hash(folder: Path) -> str:
@@ -30,11 +33,11 @@ def source_run(make_run, capsys, monkeypatch, tmp_path):
     run = make_run()
     work = run / "work"
     (work / "sk.json").write_text((FIX / "skeleton.json").read_text())
-    ok(S, ["skeleton", "--run", str(run), "--json", str(work / "sk.json")], capsys)
-    ok(S, ["approve", "--run", str(run), "--gate", "1"], capsys)
-    ok(S, ["apply-candidates", "--run", str(run), "--json", str(FIX / "candidates.json")], capsys)
-    ok(S, ["merge-resolved", "--run", str(run), "--json", str(FIX / "resolved.json")], capsys)
-    ok(S, ["approve", "--run", str(run), "--gate", "2"], capsys)
+    ok(S, ["skeleton", "--session", str(run), "--json", str(work / "sk.json")], capsys)
+    ok(S, ["approve", "--session", str(run), "--gate", "1"], capsys)
+    ok(S, ["apply-candidates", "--session", str(run), "--json", str(FIX / "candidates.json")], capsys)
+    ok(S, ["merge-resolved", "--session", str(run), "--json", str(FIX / "resolved.json")], capsys)
+    ok(S, ["approve", "--session", str(run), "--gate", "2"], capsys)
     s = state(run)
     code = {n["name"]: n["code"] for n in json.loads((FIX / "spec-with-code.json").read_text())["nodes"]}
     for n in s["spec"]["nodes"]:
@@ -42,11 +45,21 @@ def source_run(make_run, capsys, monkeypatch, tmp_path):
     s["mga"] = {n["name"]: {"status": "passed", "attempts": 1} for n in s["spec"]["nodes"]}
     s["stage"] = "gate3"
     (run / "state.json").write_text(json.dumps(s))
-    ok(S, ["approve", "--run", str(run), "--gate", "3"], capsys)
-    emit.main(["bundle", "--run", str(run), "--out", str(tmp_path / "faasr_output")])
+    ok(S, ["approve", "--session", str(run), "--gate", "3"], capsys)
+    emit.main(["bundle", "--session", str(run)])
     capsys.readouterr()
-    ok(S, ["approve", "--run", str(run), "--gate", "4"], capsys)
+    ok(S, ["approve", "--session", str(run), "--gate", "4", "--on-duplicate", "keep"], capsys)
     return run
+
+
+def old_bundle(run) -> Path:
+    """A bundle folder as the old emit wrote one (its spec.json is what --from-bundle reads)."""
+    s = state(run)
+    bundle = Path(s["project_dir"]) / "faasr_output" / f"{s['spec']['name']}-{s['run_id']}"
+    if not bundle.is_dir():
+        bundle.mkdir(parents=True)
+        (bundle / "spec.json").write_text(json.dumps(s["spec"], indent=2) + "\n")
+    return bundle
 
 
 def start(capsys, run, at, *extra):
@@ -81,7 +94,7 @@ def test_from_run_copies_the_approved_results_into_a_new_run(source_run, capsys,
     has_code = at in ("emit", "finalize")
     assert all(bool(n["code"]) is has_code for n in s["spec"]["nodes"])
     # the new run passes its own stage's precondition
-    assert ok(S, ["require", "--run", str(new), "--stage", at], capsys)["problems"] == []
+    assert ok(S, ["require", "--session", str(new), "--stage", at], capsys)["problems"] == []
 
 
 def test_dry_run_prints_what_will_be_used_and_creates_nothing(source_run, capsys):
@@ -92,7 +105,7 @@ def test_dry_run_prints_what_will_be_used_and_creates_nothing(source_run, capsys
     assert out["uses"].startswith("history/") and "Gate 2" in out["uses"]
     assert out["redoes"] == ["generate", "emit", "deploy (if chosen at Gate 4)", "monitor (if deployed)", "finalize"]
     assert {f["has_code"] for f in out["functions"]} == {False}
-    assert set(out["settings"]) == {"catalog_dir", "mga_max_retries", "stubtest_mode"}
+    assert set(out["settings"]) == {"catalog_dir", "mga_max_retries"}  # strict, the default, is not shown
 
 
 def test_refuses_a_gate_that_was_never_approved(make_run, capsys):
@@ -106,7 +119,7 @@ def test_refuses_an_approval_superseded_by_a_revision(source_run, capsys):
     s = state(source_run)
     s["stage"] = "gate4"
     (source_run / "state.json").write_text(json.dumps(s))
-    ok(S, ["directive", "--run", str(source_run), "--gate", "4", "--text", "use csv",
+    ok(S, ["directive", "--session", str(source_run), "--gate", "4", "--text", "use csv",
            "--structural", "false"], capsys)  # functional → back to reuse
     for at in ("generate", "emit", "finalize"):
         code, out = start(capsys, source_run, at, "--from-run", rid)
@@ -118,9 +131,9 @@ def test_refuses_an_approval_superseded_by_a_revision(source_run, capsys):
 def test_refuses_v1_and_unknown_or_partial_ids(source_run, make_run, capsys):
     rid = state(source_run)["run_id"]
     code, out = start(capsys, source_run, "reuse", "--from-run", rid[:8])
-    assert code == 2 and "no run is exactly" in out["error"] and rid in out["error"]
+    assert code == 2 and "no session is exactly" in out["error"] and rid in out["error"]
     code, out = start(capsys, source_run, "reuse", "--from-run", "nope")
-    assert code == 2 and "no run 'nope'" in out["error"]
+    assert code == 2 and "no session 'nope'" in out["error"]
     v1 = make_run()
     s = state(v1)
     s["schema_version"] = 1
@@ -132,7 +145,7 @@ def test_refuses_v1_and_unknown_or_partial_ids(source_run, make_run, capsys):
 # ── other sources ──
 
 def test_from_bundle(source_run, capsys):
-    bundle = Path(state(source_run)["bundle_dir"])
+    bundle = old_bundle(source_run)
     before = tree_hash(bundle)
     code, out = start(capsys, source_run, "generate", "--from-bundle", bundle)
     assert code == 2 and out["needs_choice"] == "existing_code"
@@ -182,22 +195,22 @@ def test_summary_is_ready_to_print(source_run, capsys):
     rid = state(source_run)["run_id"]
     code, out = start(capsys, source_run, "emit", "--from-run", rid, "--dry-run")
     md = out["summary"]
-    assert md.startswith("**Start at emit — a new run**") and f"run `{rid}`" in md
+    assert md.startswith("**Start at emit — a new session**") and f"session `{rid}`" in md
     assert "will not be changed" in md and "gate3-approve.json" in md
     assert "Stub-test results copied: generate_text (passed)" in md and "Redoes: emit → deploy (if chosen at Gate 4) → monitor (if deployed) → finalize" in md
-    code, out = start(capsys, source_run, "generate", "--from-bundle", Path(state(source_run)["bundle_dir"]),
+    code, out = start(capsys, source_run, "generate", "--from-bundle", old_bundle(source_run),
                       "--existing-code", "keep", "--dry-run")
-    assert out["summary"].startswith("**Start at generate — a new run**") and "bundle `" in out["summary"]
+    assert out["summary"].startswith("**Start at generate — a new session**") and "bundle `" in out["summary"]
 
 
 def test_real_start_returns_the_summary_with_the_new_run_id(source_run, capsys):
     code, out = start(capsys, source_run, "generate", "--from-run", state(source_run)["run_id"],
                       "--existing-code", "ignore")
-    assert code == 0 and out["summary"].startswith(f"**Start at generate — new run `{out['run_id']}`**")
+    assert code == 0 and out["summary"].startswith(f"**Start at generate — new session `{out['run_id']}`**")
 
 
 def test_real_start_from_bundle_summary_is_complete(source_run, capsys):
-    bundle = Path(state(source_run)["bundle_dir"])
+    bundle = old_bundle(source_run)
     code, out = start(capsys, source_run, "emit", "--from-bundle", bundle)
     md = out["summary"]
     assert code == 0 and "`None`" not in md and "Workflow: `mapreduce_word_count`, 5 functions" in md
@@ -231,9 +244,9 @@ def test_from_run_at_generate_carries_the_gate3_code(source_run, capsys, monkeyp
     assert {n["name"]: n["code"] for n in nodes} == approved and {n["source"] for n in nodes} == {source}
     rec = state(new)["history"][-1]
     assert rec["code_snapshot"].endswith("gate3-approve.json") and rec["existing_code"] == mode
-    assert ok(S, ["require", "--run", str(new), "--stage", "generate"], capsys)["problems"] == []
-    ok(S, ["begin", "--run", str(new), "--stage", "generate"], capsys)
-    built = ok(scratch, ["build", "--run", str(new)], capsys)
+    assert ok(S, ["require", "--session", str(new), "--stage", "generate"], capsys)["problems"] == []
+    ok(S, ["begin", "--session", str(new), "--stage", "generate"], capsys)
+    built = ok(scratch, ["build", "--session", str(new)], capsys)
     assert all(n["generate"] is generated for n in built["nodes"])  # keep → no subagents at all
     if mode == "keep":
         assert "keeps generate_text, split, map, shuffle, reduce (stub-tested only" in out["summary"]
@@ -248,7 +261,7 @@ def test_from_run_at_generate_refuses_without_the_foreground_variable(source_run
     code, out = start(capsys, source_run, "generate", "--from-run", state(source_run)["run_id"],
                       "--existing-code", "rewrite")
     assert code == 0, out
-    code, out = call(S, ["require", "--run", out["run"], "--stage", "generate"], capsys)
+    code, out = call(S, ["require", "--session", out["run"], "--stage", "generate"], capsys)
     assert code == 1 and "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" in out["problems"][0]
 
 
@@ -264,11 +277,11 @@ def test_keep_without_approved_code_is_refused(make_run, capsys):
     run = make_run()
     work = run / "work"
     (work / "sk.json").write_text((FIX / "skeleton.json").read_text())
-    ok(S, ["skeleton", "--run", str(run), "--json", str(work / "sk.json")], capsys)
-    ok(S, ["approve", "--run", str(run), "--gate", "1"], capsys)
-    ok(S, ["apply-candidates", "--run", str(run), "--json", str(FIX / "candidates.json")], capsys)
-    ok(S, ["merge-resolved", "--run", str(run), "--json", str(FIX / "resolved.json")], capsys)
-    ok(S, ["approve", "--run", str(run), "--gate", "2"], capsys)
+    ok(S, ["skeleton", "--session", str(run), "--json", str(work / "sk.json")], capsys)
+    ok(S, ["approve", "--session", str(run), "--gate", "1"], capsys)
+    ok(S, ["apply-candidates", "--session", str(run), "--json", str(FIX / "candidates.json")], capsys)
+    ok(S, ["merge-resolved", "--session", str(run), "--json", str(FIX / "resolved.json")], capsys)
+    ok(S, ["approve", "--session", str(run), "--gate", "2"], capsys)
     rid = state(run)["run_id"]
     code, out = start(capsys, run, "generate", "--from-run", rid, "--existing-code", "keep")
     assert code == 2 and "no approved code to keep" in out["error"] and "--from-bundle" in out["error"]
@@ -278,198 +291,109 @@ def test_keep_without_approved_code_is_refused(make_run, capsys):
 
 # ── Gate 4: Approve & deploy / Approve, no deploy; starting at deploy ──
 
-def test_gate4_records_the_bundle_hash_and_the_deploy_choice(source_run, capsys):
-    import deploy
+def test_gate4_records_the_published_version_and_the_deploy_choice(source_run, capsys):
+    """A versioned approval records the version it published (not an emit-bundle hash), also in the
+    approval snapshot that start --from-run reads."""
     s = state(source_run)
     assert s["deploy_choice"] == "no" and s["stage"] == "finalize"  # the fixture approved without --deploy
-    assert s["bundle_hash"] == deploy.tree_hash(Path(s["bundle_dir"]))
+    assert "bundle_hash" not in s and s["workflow_id"] == "mapreduce-word-count-v1"
+    assert Path(s["version_dir"]).is_dir() and s["draft_hash"] and s["version_hash"]
     snap = json.loads(next((source_run / "history").glob("*-gate4-approve.json")).read_text())
-    assert snap["bundle_hash"] == s["bundle_hash"] and s["history"][-1]["deploy"] == "no"
+    assert snap["workflow_id"] == s["workflow_id"] and snap["version_hash"] == s["version_hash"]
+    assert s["history"][-1]["deploy"] == "no"
 
 
 def test_gate4_approve_and_deploy_goes_to_the_deploy_stage(source_run, capsys, monkeypatch):
     s = state(source_run)
     s["stage"] = "gate4"
     (source_run / "state.json").write_text(json.dumps(s))
-    out = ok(S, ["approve", "--run", str(source_run), "--gate", "4", "--deploy", "yes"], capsys)
+    out = ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "yes"], capsys)
     assert out["stage"] == "deploy" and out["deploy"] == "yes" and out["next_skill"] == "curate-skills:curate-deploy"
-    assert ok(S, ["require", "--run", str(source_run), "--stage", "deploy"], capsys)["problems"] == []
-    code, out = call(S, ["approve", "--run", str(source_run), "--gate", "3", "--deploy", "yes"], capsys)
+    assert ok(S, ["require", "--session", str(source_run), "--stage", "deploy"], capsys)["problems"] == []
+    code, out = call(S, ["approve", "--session", str(source_run), "--gate", "3", "--deploy", "yes"], capsys)
     assert code == 2 and "only applies to Gate 4" in out["error"]
 
 
 def test_deploy_requires_the_deploy_choice(source_run, capsys):
-    code, out = call(S, ["require", "--run", str(source_run), "--stage", "deploy"], capsys)
-    assert code == 1 and "--start-at deploy --from-run" in out["problems"][0]
+    code, out = call(S, ["require", "--session", str(source_run), "--stage", "deploy"], capsys)
+    assert code == 1 and f"--start-at deploy --workflow {state(source_run)['workflow_id']}" in out["problems"][0]
 
 
-def test_approve_and_deploy_needs_the_bundle(source_run, capsys):
+def test_approve_and_deploy_builds_the_faasr_bundle_from_the_version(source_run, capsys):
+    """Approve & deploy builds the FaaSr bundle after Gate 4, from the published version, into the
+    run's folder, with its manifest (emit's bundle is not what gets deployed)."""
+    import ids
     s = state(source_run)
-    s.update(stage="gate4", bundle_dir=str(source_run / "nowhere"))
+    s.update(stage="gate4")
     (source_run / "state.json").write_text(json.dumps(s))
-    code, out = call(S, ["approve", "--run", str(source_run), "--gate", "4", "--deploy", "yes"], capsys)
-    assert code == 2 and "cannot be deployed" in out["error"]
-
-
-def test_start_at_deploy_copies_the_approved_bundle_and_its_hash(source_run, capsys):
-    before = tree_hash(source_run)
-    rid = state(source_run)["run_id"]
-    code, out = start(capsys, source_run, "deploy", "--from-run", rid)
-    assert code == 0, out
-    new = Path(out["run"])
-    s, src = state(new), state(source_run)
-    assert s["stage"] == "deploy" and out["next_skill"] == "curate-skills:curate-deploy"
-    assert s["bundle_dir"] == src["bundle_dir"] and s["bundle_hash"] == src["bundle_hash"]
-    rec = s["history"][-1]
-    assert rec["bundle_hash_from"] == "the Gate 4 approval snapshot" and rec["bundle_hash"] == src["bundle_hash"]
-    assert rec["from_run"] == rid and rec["snapshot"].endswith("gate4-approve.json")
-    assert out["redoes"] == ["deploy", "monitor", "finalize"]
-    assert "- Bundle hash (checked against the bundle now): from the Gate 4 approval snapshot" in out["summary"]
-    # Not a deploy choice yet: that is the user's Yes to "Start this run?"
-    assert s["deploy_choice"] is None and rec["deploy"] == "pending" and rec["source_deploy_choice"] == "no"
-    code, req = call(S, ["require", "--run", str(new), "--stage", "deploy"], capsys)
-    assert code == 1 and 'has not confirmed starting this run' in req["problems"][0]
-    conf = ok(S, ["confirm-start", "--run", str(new)], capsys)
-    assert conf["recorded"] == "deploy_choice" and state(new)["deploy_choice"] == "yes"
-    last = state(new)["history"][-1]
-    assert last["decision"] == "deploy-confirmed" and 'answered Yes to "Start this run?"' in last["text"]
-    assert ok(S, ["require", "--run", str(new), "--stage", "deploy"], capsys)["problems"] == []
-    assert ok(S, ["confirm-start", "--run", str(new)], capsys)["recorded"] is None  # once only
-    assert tree_hash(source_run) == before
-
-
-def _drop_snapshot_hash(run):
-    snap_path = next((run / "history").glob("*-gate4-approve.json"))
-    snap = json.loads(snap_path.read_text())
-    snap.pop("bundle_hash")
-    snap_path.write_text(json.dumps(snap))
-
-
-def test_start_at_deploy_takes_a_later_recorded_hash_from_state(source_run, capsys):
-    _drop_snapshot_hash(source_run)  # a run approved before Gate 4 recorded hashes
+    out = ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "yes"], capsys)
     s = state(source_run)
-    s["bundle_hash_recorded"] = {"how": "checked by hand"}
+    ex = s["execution"]
+    assert out["stage"] == "deploy" and ex["target"] == "faasr" and ex["reference"].startswith(s["workflow_id"] + "/")
+    assert Path(ex["bundle_dir"]) == Path(s["version_dir"]) / "runs" / ex["run_id"] / "bundle"
+    assert (Path(ex["bundle_dir"]) / "workflow.json").is_file() and (Path(ex["bundle_dir"]) / "outputs.json").is_file()
+    m = ids.check_manifest(ex["dir"], s["version_hash"])
+    assert m["target"] == "faasr" and m["bundle_hash"] == ex["bundle_hash"]
+
+
+def test_approve_and_deploy_refused_before_publishing_when_faasr_cannot_build(source_run, capsys, monkeypatch):
+    import execution as X
+    s = state(source_run)
+    s.update(stage="gate4")
     (source_run / "state.json").write_text(json.dumps(s))
-    code, out = start(capsys, source_run, "deploy", "--from-run", s["run_id"])
-    assert code == 0, out
-    assert "state.json (recorded after approval: checked by hand)" in state(Path(out["run"]))["history"][-1]["bundle_hash_from"]
+    versions = sorted(p.name for p in (Path(s["project_dir"]) / "workflows").iterdir())
 
-
-@pytest.mark.parametrize("case,needle", [
-    ("no_hash", "has no recorded bundle hash"),
-    ("changed", "changed after Gate 4 was approved"),
-    ("never", "never approved Gate 4"),
-])
-def test_start_at_deploy_refuses(source_run, capsys, case, needle):
-    s = state(source_run)
-    if case == "no_hash":
-        _drop_snapshot_hash(source_run)
-        s.pop("bundle_hash")
-    if case == "changed":
-        (Path(s["bundle_dir"]) / "README.md").write_text("edited after approval\n")
-    if case == "never":
-        s["history"] = [h for h in s["history"] if h.get("gate") != 4]
-    (source_run / "state.json").write_text(json.dumps(s))
-    runs = sorted(source_run.parent.iterdir())
-    code, out = start(capsys, source_run, "deploy", "--from-run", s["run_id"])
-    assert code == 2 and needle in out["error"], out
-    assert sorted(source_run.parent.iterdir()) == runs
-
-
-def test_start_at_deploy_only_from_a_run(source_run, capsys):
-    code, out = start(capsys, source_run, "deploy", "--from-bundle", state(source_run)["bundle_dir"])
-    assert code == 2 and "--from-run" in out["error"]
-
-
-def test_redoing_emit_clears_the_deploy_record(source_run, capsys):
-    s = state(source_run)
-    s.update(deploy_choice="yes", deploy={"steps": {"publish": {"ok": True}}})
-    (source_run / "state.json").write_text(json.dumps(s))
-    out = ok(S, ["begin", "--run", str(source_run), "--stage", "emit", "--rewind", "--confirmed"], capsys)
-    assert {"bundle_hash", "deploy_choice", "deploy"} <= set(out["cleared"])
-    s = state(source_run)
-    assert s["bundle_hash"] is None and s["deploy"] is None and s["deploy_choice"] is None
-
-
-def _move_bundle(run):
-    """Copy the run's bundle elsewhere and repoint only state.json (as copying a run by hand does)."""
-    import shutil
-    s = state(run)
-    old = Path(s["bundle_dir"])
-    new = old.parent.parent / "moved" / old.name
-    shutil.copytree(old, new)
-    s["bundle_dir"] = str(new)
-    (run / "state.json").write_text(json.dumps(s))
-    return old, new
-
-
-@pytest.mark.parametrize("snapshot_hash", [True, False])
-def test_start_from_a_copied_run_uses_the_copied_bundle(source_run, capsys, snapshot_hash):
-    old, new = _move_bundle(source_run)
-    if not snapshot_hash:
-        _drop_snapshot_hash(source_run)  # approved before hashes: the hash comes from state.json
-    snap_before = next((source_run / "history").glob("*-gate4-approve.json")).read_text()
-    code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
-    assert code == 0, out
-    s = state(Path(out["run"]))
-    assert s["bundle_dir"] == str(new) and s["history"][-1]["bundle_dir_moved_from"] == str(old)
-    assert "points at a copied or moved bundle folder" in out["summary"]
-    assert next((source_run / "history").glob("*-gate4-approve.json")).read_text() == snap_before  # source untouched
-
-
-def test_start_from_a_copied_run_refuses_a_changed_copy(source_run, capsys):
-    _, new = _move_bundle(source_run)
-    (new / "README.md").write_text("edited in the copy\n")
-    code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
-    assert code == 2 and "changed after Gate 4 was approved" in out["error"]
-
-
-def test_a_differently_named_bundle_is_not_taken_for_the_approved_one(source_run, capsys):
-    s = state(source_run)
-    other = Path(s["bundle_dir"]).parent / "something-else"
-    import shutil
-    shutil.copytree(s["bundle_dir"], other)
-    s["bundle_dir"] = str(other)
-    (source_run / "state.json").write_text(json.dumps(s))
-    code, out = start(capsys, source_run, "deploy", "--from-run", s["run_id"])
-    assert code == 0 and state(Path(out["run"]))["bundle_dir"] != str(other)  # the snapshot's folder
+    def cannot(*a, **kw):
+        raise X.ExecutionError("cannot be built for FaaSr: step x scatters over several axes")
+    monkeypatch.setattr(X, "faasr_built", cannot)
+    code, out = call(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "yes"], capsys)
+    assert code == 2 and "cannot be built for FaaSr" in out["error"] and "choose another target" in out["error"]
+    assert sorted(p.name for p in (Path(s["project_dir"]) / "workflows").iterdir()) == versions
 
 
 @pytest.mark.parametrize("at", ["deploy", "finalize"])
-def test_a_moved_bundle_without_any_hash_is_refused(source_run, capsys, at):
-    # Never by folder name alone: with no hash in the snapshot or state.json, a copied run's
-    # moved bundle cannot be confirmed to be the approved one.
-    _move_bundle(source_run)
-    _drop_snapshot_hash(source_run)
-    s = state(source_run)
-    s.pop("bundle_hash")
-    (source_run / "state.json").write_text(json.dumps(s))
+def test_start_at_deploy_or_finalize_refuses_a_run_approved_before_versions(source_run, capsys, at):
+    """Phase 8: a run approved before workflow versions (the old emit's bundle, no version) cannot be
+    deployed or finalized from; the refusal says to start at emit instead. Earlier stages still copy."""
+    drop = ("draft_dir", "draft_problems", "draft_spec_hash", "execution") + S.VERSION_OUTPUTS
+    for f in [source_run / "state.json", *sorted((source_run / "history").glob("*.json"))]:
+        d = json.loads(f.read_text())
+        for k in drop:
+            d.pop(k, None)
+        d["bundle_dir"] = str(source_run / "old-bundle")
+        f.write_text(json.dumps(d, indent=2) + "\n")
+    rid = state(source_run)["run_id"]
     runs = sorted(source_run.parent.iterdir())
-    code, out = start(capsys, source_run, at, "--from-run", s["run_id"])
-    assert code == 2 and "cannot be confirmed to be the approved bundle by its name alone" in out["error"]
-    assert "approve Gate 4 again" in out["error"] and "put the approved bundle back" in out["error"]
+    code, out = start(capsys, source_run, at, "--from-run", rid)
+    assert code == 2 and "approved before workflow versions" in out["error"]
+    assert f"--start-at emit --from-run {rid}" in out["error"]
     assert sorted(source_run.parent.iterdir()) == runs
+    code, out = start(capsys, source_run, "emit", "--from-run", rid)
+    assert code == 0 and state(Path(out["run"]))["stage"] == "emit"
 
 
-def test_a_moved_bundle_that_differs_from_the_hash_is_refused_at_finalize_too(source_run, capsys):
-    _, new = _move_bundle(source_run)
-    (new / "README.md").write_text("edited in the copy\n")
-    code, out = start(capsys, source_run, "finalize", "--from-run", state(source_run)["run_id"])
-    assert code == 2 and "does not match the hash recorded for the approved bundle" in out["error"]
-
+def test_start_at_deploy_only_from_a_run(source_run, capsys):
+    code, out = start(capsys, source_run, "deploy", "--from-bundle", old_bundle(source_run))
+    assert code == 2 and "--from-run" in out["error"]
 
 
 def test_confirm_start_records_nothing_for_other_start_points(source_run, capsys):
     code, out = start(capsys, source_run, "emit", "--from-run", state(source_run)["run_id"])
     before = state(Path(out["run"]))
-    assert ok(S, ["confirm-start", "--run", out["run"]], capsys)["recorded"] is None
+    assert ok(S, ["confirm-start", "--session", out["run"]], capsys)["recorded"] is None
     assert state(Path(out["run"])) == before
 
 
 def test_start_at_deploy_end_to_end_with_fakes(source_run, capsys, monkeypatch):
     """start --at deploy --from-run → confirm → begin → preflight → publish, against fakes."""
     import deploy as D
+    import sys
+    import types
     from test_deploy import FAKE, FakeGitHub, FakeS3
+    for mod in ("github", "faasr_validate"):  # CURATE's Actions-file generator imports PyGithub
+        m = types.ModuleType(mod)
+        m.Github, m.validate_faasr_json = object, (lambda wf: (True, None))
+        monkeypatch.setitem(sys.modules, mod, m)
     for k, v in FAKE.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("FAASR_GH_USERNAME", "alice")
@@ -481,8 +405,8 @@ def test_start_at_deploy_end_to_end_with_fakes(source_run, capsys, monkeypatch):
     code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
     assert code == 0, out
     new = out["run"]
-    ok(S, ["confirm-start", "--run", new], capsys)
-    assert ok(S, ["begin", "--run", new, "--stage", "deploy"], capsys)["mode"] == "fresh"
+    ok(S, ["confirm-start", "--session", new], capsys)
+    assert ok(S, ["begin", "--session", new, "--stage", "deploy"], capsys)["mode"] == "fresh"
 
     fake = FakeGitHub(writable=True)
     code = D.main(["preflight", "--run", new], opener=fake, s3_factory=FakeS3())
@@ -494,16 +418,48 @@ def test_start_at_deploy_end_to_end_with_fakes(source_run, capsys, monkeypatch):
     res = json.loads(capsys.readouterr().out)
     assert code == 0 and res["ok"], res
     name = pf["deploy_name"]
-    # named after the run that approved Gate 4 (the source), not this deploy-only run
-    m = D.RUN_TS_RX.match(state(source_run)["run_id"])
-    assert name == f"{pf['approved_name']}-{m[1]}{m[2]}-{m[3]}{m[4]}", name
-    assert "Gate 4 approval in run " + state(source_run)["run_id"] in pf["name_source"]
+    # one deployment per version: named after the version the source session published
+    assert name == state(source_run)["workflow_id"] and pf["name_source"] == "the version's workflow id"
     assert all(p.startswith(f"functions/{name}/") for p, _ in fake.puts)
-    assert len(fake.puts) == len(state(source_run)["spec"]["nodes"])
+    assert len(fake.puts) == 2 * len(state(source_run)["spec"]["nodes"])  # each step: wrapper + _main
 
-    # the carried-over approval only counts while the bundle matches its hash
-    bundle = Path(state(Path(new))["bundle_dir"])
-    (bundle / "README.md").write_text("edited after approval\n")
+    # this deploy-only run built its own FaaSr bundle from the carried-over approved version
+    s_new = state(Path(new))
+    assert s_new["workflow_id"] == state(source_run)["workflow_id"]
+    assert s_new["execution"]["reference"].startswith(s_new["workflow_id"] + "/")
+    # the manifest check replaces the bundle hash: a bundle edited after it was built is refused
+    bundle = Path(s_new["execution"]["bundle_dir"])
+    (bundle / "README.md").write_text("edited after it was built\n")
     code = D.main(["upload", "--run", new, "--confirmed"], opener=fake, s3_factory=FakeS3())
     res = json.loads(capsys.readouterr().out)
-    assert code == 1 and any("no longer matches the Gate 4 approval carried over" in p for p in res["problems"])
+    assert code == 1 and any("the bundle changed after it was built" in p for p in res["problems"])
+
+
+def test_redoing_emit_clears_a_versioned_approval(source_run, capsys):
+    """Rewinding to emit undoes the approval's version fields in the run (the published version stays
+    on disk, never edited) and the execution record."""
+    s = state(source_run)
+    vdir = Path(s["version_dir"])
+    s.update(deploy_choice="yes", deploy={"steps": {"publish": {"ok": True}}})
+    (source_run / "state.json").write_text(json.dumps(s))
+    out = ok(S, ["begin", "--session", str(source_run), "--stage", "emit", "--rewind", "--confirmed"], capsys)
+    assert {"workflow_id", "version_dir", "version_hash", "deploy_choice", "deploy"} <= set(out["cleared"])
+    s = state(source_run)
+    assert s["workflow_id"] is None and s["execution"] is None and (vdir / "workflow.yml").is_file()
+
+
+def test_start_at_deploy_from_a_versioned_run_uses_its_version(source_run, capsys):
+    code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
+    assert code == 0, out
+    s, src = state(Path(out["run"])), state(source_run)
+    assert (s["workflow_id"], s["version_hash"], s["version_dir"]) == (src["workflow_id"], src["version_hash"],
+                                                                       src["version_dir"])
+    assert not s.get("bundle_hash")
+
+
+def test_start_at_deploy_refuses_a_changed_version(source_run, capsys):
+    f = Path(state(source_run)["version_dir"]) / "inputs.yml"
+    f.chmod(0o644)
+    f.write_text("edited: true\n")
+    code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
+    assert code == 2 and "changed after it was published" in out["error"]

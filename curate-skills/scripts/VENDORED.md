@@ -16,8 +16,7 @@ Status: `planned` until the file exists; then `vendored`.
 | `emit.py` | `faasr/emit.py`; `agents/wda.py` | 1-218; 15-53 | CLI wrapper; unset `FAASR_*` deployment vars emitted as `<FAASR_NAME>` placeholders (original: `username`, `faasr-functions`, `faasr-data`, AWS defaults); bundle writer adds `spec.json`, `external_inputs.json`, `README.md`, `.deps.txt` and refuses to write if a known secret value appears; structural fallback validator | vendored |
 | `faasr_validate.py` | `faasr/validate.py` | 1-45 | Standalone PEP 723 script with its own `FaaSr_py==0.1.13` env (which pins `boto3==1.37.11`; the original's boto3 override was only for Bedrock); JSON in, JSON out | vendored |
 | `catalog.py` | `catalog/store.py`; `catalog/workflow_store.py`; `orchestrator.py` | 20-84; 1-63; 173-226 | Configurable root (`functions/`, `workflows/` subdirs); CLI; `--only-verified`; import/export | vendored |
-| `faasr_stubs.py` | `faasr/context_dir.py` (`_STUBS_CODE`) | 19-69 | Per-node layout: own `test_output` → own `test_data` → `$CURATE_UPSTREAM_DIRS`; warning on stderr when a file is missing (still created empty, as in the original) | vendored |
-| `stubtest.py` | `agents/fga.py` (`_run_stub_test`); `faasr/context_dir.py` (`signature_and_test_call`) | 239-286; 234-248 | Two modes: `strict` (default: every rank, isolated `uv run --with-requirements` env, faasr-import and declared-output checks, `test_output/` cleared first) and `parity` (original: rank 1 only, no dep install, `ModuleNotFoundError` with declared deps passes); deployment/provider credentials removed from the env; writes `stubtest.log` | vendored |
+| `stubtest.py` | `agents/fga.py` (`_run_stub_test`) | 239-286 | Rewritten for the plain contract: calls `main(inputs, outputs, params)` per rank on copies of the real files (own `test_output` → own `test_data` → upstream outputs; lists and folder inputs as the FaaSr wrapper and the Pegasus runner give them); a missing upstream file is an error in strict mode, a missing external input an empty stand-in that Gate 3 shows. Two modes: `strict` (default: every rank, isolated `uv run --with-requirements` env, every declared output must be written, `test_output/` cleared first) and `parity` (original: rank 1 only, no dep install, `ModuleNotFoundError` with declared deps passes); code that is not plain fails; deployment/provider credentials removed from the env; writes `stubtest.log` | adapted |
 
 ## Vendored deploy and runtime code (`scripts/vendor/`, D0; used from D1 on)
 
@@ -44,7 +43,7 @@ Replaces the LangGraph graph, `AgentState` and the gate nodes. Claude now writes
 | Part | Purpose | Original | Relation |
 |---|---|---|---|
 | `load_state`, `save_state`, `snapshot_history`, `cmd_init`, `cmd_runs`, `cmd_status` | Run directory and `state.json` (replaces the in-memory checkpointer); history copies; settings pinned per run | `state.py` 9-63 (`AgentState` fields); `cli.py` 820-840 (initial state) | new |
-| `resolve_setting`, `_retries`, `_mode` | `mga_retries` / `stubtest_mode`: flag > env > plugin setting > default | — | new |
+| `resolve_setting`, `_retries`, `_mode` | `mga_retries`: flag > env > plugin setting > default; `stubtest_mode`: env only (developer) | — | new |
 | `accumulated_feedback` | Standing change requests as bullets, plus Gate-3 code feedback | `agents/wca.py` 28-38 (`_accumulated_feedback`); 621-626 (code-feedback merge in `wca_fca_node`) | copy |
 | `skeleton_outline`, `user_models_section`, `context_files_section` | Prompt sections | `agents/wca.py` 118-163 | copy |
 | `candidates_text` | Candidate list for the resolve prompt | `agents/wca.py` 311-320 (`_fca_candidates_text`) | copy |
@@ -69,12 +68,12 @@ Replaces the FGA's single temporary context directory with one folder per node, 
 | Part | Purpose | Original | Relation |
 |---|---|---|---|
 | `_seed_real_input`, `seed_test_data` | Copy user files matching a node's inputs into its `test_data/`; never fabricate | `faasr/context_dir.py` 184-231 | adapted (also matches concrete shards of `{rank}` inputs) |
-| `signature_and_test_call` | Signature and stub test call | `faasr/context_dir.py` 234-248 | copy |
+| `signature_and_test_call` | The plain signature and the rank-1 stub call (from `plain_contract.io_layout`) | `faasr/context_dir.py` 234-248 | rewritten |
 | `shared_context_md`, `node_spec_md` | `CONTEXT.md` and per-node `spec.md` text | `faasr/context_dir.py` 251-357, 360-569 | adapted (per-node paths, write-scope section, `stubtest.py` command, `deps.txt` instead of `pip install`, parity report beside the code) |
 | `cmd_build` | Rebuild every node folder from the spec; seed reused code; set MGA statuses | `faasr/context_dir.py` 117-177 (`setup_context_directory`); `agents/fga.py` 1007-1032 (fresh dir per generation) | follows |
 | `cmd_lock`, `cmd_unlock` | Project-level lock naming the one folder the running MGA may write | — | new |
 | `manifest`, `cmd_snapshot`, `cmd_verify_writes` | Before/after manifests (run dir and catalog by hash, project by size and mtime) to catch writes outside the node folder | — | new |
-| `extract_secrets`, `read_reported_deps` | Secrets from `faasr_secret("X")`; deps from `<node>.deps.txt` | `agents/fga.py` 957-981 | copy |
+| `extract_secrets`, `read_reported_deps` | Secrets read via `os.environ` (`plain_contract.secret_names`); deps from `<node>.deps.txt` | `agents/fga.py` 957-981 | adapted |
 | `cmd_harvest` | Put generated code, secrets and deps back into the spec | `agents/fga.py` 927-947 | follows |
 | `cmd_record` | Record MGA status, attempts and the stub-test tail | — | new |
 
@@ -91,7 +90,7 @@ Replaces the FGA's single temporary context directory with one folder per node, 
 | `read_deploy_log`, `own_paths`, `--overwrite-own-deploy` | Retrying a partial deploy: existing paths allowed only if this run's `deploy/deploy-log.jsonl` records them (same run, deploy name, repo/branch or bucket) and repo files still carry curate-skills' mark | — | new |
 | `put_file`, publish/upload in `deploy_step` | Create or update a file in the action repo (contents API), with the commit message `Add/update <fn> (curate-skills)` / `Add/update workflow payload <Name> (curate-skills)` | `agents/wda.py` 56-132 (`_upload_functions_to_github`, `_upload_workflow_json_to_github`: PyGithub `get_contents` + `update_file`/`create_file`, messages `… (faasr-agents)`) | ported (same API calls; urllib instead of PyGithub; path, branch and tag differ) |
 | `run_register`, `run_invoke` | Call the vendored `register_workflow.main(workflow_data=…)` and `invoke_workflow.main(workflow_path=…)` on the deploy copy; their log lines are captured and redacted; only `InvocationID`/`InvocationTimestamp` are kept from the payload (FaaSr adds the token to it) | `agents/wda.py` 135-157 (`_register_and_invoke`) | ported (split into two confirmed steps) |
-| `reuse`, `reuse_source`, `verify_identical`, `expected_actions_files` | Invoke only: for a run started from a run that deployed the same bundle, GET each deployed file and compare it byte for byte with what publish/upload/register would write (Actions files regenerated twice with the vendored generator; differing output refuses); then the normal invoke step | `deploy/register_workflow.py` 178-246 (`generate_serverless_yaml`/`generate_vm_yaml`, called as `deploy_to_github` does) | new |
+| `deployment_state`, `expected_deployment`, `expected_actions_files`, `update_deployment` | One deployment per version: GET each deployed function and Actions file and compare it byte for byte with what publish/register would write for the version (Actions files regenerated twice with the vendored generator; differing output refuses); identical → reused, differing → refused until update-deployment re-pushes them | `deploy/register_workflow.py` 178-246 (`generate_serverless_yaml`/`generate_vm_yaml`, called as `deploy_to_github` does) | new |
 | `deploy_step`, `deploy_status`, `STEPS` | The order publish → upload → register → invoke; each step needs `--confirmed`, re-runs the preflight (bundle hash required; earlier steps' paths must still be this deploy's), checks every file for leaks before the first push, appends each written path to the deploy log, records the step in `state.json` (under `state.lock`); a finished step is skipped | `agents/wda.py` 270-278 (the step list: push code, then register & invoke) | adapted |
 | `preflight`, `_owner_of`, `preflight_summary` | Read-only: run/Gate 4/bundle checks, placeholders, native containers, env, token scopes, repo push + default branch, secret names, existing targets and their owner, CURATE's own files | `register_workflow.py` 49-85 (`verify_containers`); `cli.py` 368-382 (secret hints) | new |
 
@@ -104,7 +103,7 @@ Replaces the FGA's single temporary context directory with one folder per node, 
 | `invocation_folder`, `log_key`, `done_key`, `FAILED_RX` | Where FaaSr writes a rank's log and `.done` marker; the `[ERROR]` line that fails it | FaaSr_py `get_invocation_folder`; vendored `FaaSrFunctionLogger.logs_key`, `FaaSrFunction.done_key`, `FaaSrFunction.failed_regex` | ported (same formats; the vendored classes import boto3 at load) |
 | `S3Reader`, `s3_reader` | `head_object` / `get_object` only, on a client built as the vendored `s3_client` builds it (via `deploy.boto3_s3`), keys from `deploy.s3_keys` (either spelling) | `faasr/runtime/s3_client.py` 64-83, 150-200 | adapted (adds `LastModified` for the freshness check) |
 | `list_runs`, `job_log_matches`, `_NoRedirect` | Actions runs of each `-cs` workflow file since the dispatch (GET); a run is this invocation's when its job log contains the InvocationID — searched in memory, the raw text never kept; the log redirect is followed without the token | — (CURATE has no Actions check; it watches S3 only) | new |
-| `download_outputs` | Copy the declared outputs from S3 (get only) to an empty folder outside the run, with a manifest (size, LastModified, sha256); files holding a secret value are skipped | `tui/output_review._download_artifact` | adapted |
+| `download_outputs` | Copy the deliverables from S3 (get only) to their deliver_as paths (`--all`: every object too, under `_all/`), into the run's outputs/ or an empty folder outside the run, with a manifest (size, LastModified, sha256); files holding a secret value are skipped | `tui/output_review._download_artifact` | adapted |
 | `poll_once`, `poll`, `summary_md`, `accept_unconfirmed` | Snapshot per poll; bounded, resumable polling; success / success_unconfirmed / failure / timeout; state under `state.lock`; report-only for runs not at `monitor` | `agents/wda.py` 280-300 (`_build_runner`, `WorkflowRunner(timeout=600, check_interval=10)`) | new; the vendored `WorkflowRunner` (threads, inactivity timer, signal handlers) is **not used** |
 
 ### `scripts/leakcheck.py`
@@ -131,13 +130,13 @@ PreToolUse write-scope guard for `curate-mga` subagents; from D1 it also denies 
 | `references/prompts/mca-user-model.md` | `prompts/fca_prompts.py` 111-147 (`FCA_USER_MODEL_PROMPT`) |
 | `references/prompts/mga-spawn.md` | `agents/fga.py` 700-763 (`_turn_prompt`) |
 | `agents/curate-mga.md` | `agents/fga.py` 71-157 (`_SHARED_RULES`) |
-| `skills/faasr-reference/SKILL.md` | `faasr/context_dir.py` 251-357 (`_shared_context_md`), 403-436 (rank rules) |
+| `skills/function-reference/SKILL.md` (was `faasr-reference`; rewritten for the plain contract) | `faasr/context_dir.py` 251-357 (`_shared_context_md`), 403-436 (rank rules) |
 | `scratch.py` templates (`CONTEXT.md`, `spec.md`) | `faasr/context_dir.py` 251-569 |
 
 ## Deliberate behaviour changes
 
 - Unset `FAASR_*` deployment variables become `<FAASR_NAME>` placeholders instead of guessed defaults; secret values are never written (bundle aborts if one is found).
-- Stub-test mode is switchable (`stubtest_mode`: flag, `CURATE_STUBTEST_MODE`, plugin setting; pinned per run). Default `strict` runs every rank in an isolated `uv` env with the node's `deps.txt`, rejects faasr imports and requires every declared output to be uploaded. `parity` reproduces the original: rank 1 only, no dep install, `ModuleNotFoundError` with declared deps counts as a pass.
+- Stub-test mode (`stubtest_mode`, pinned per run) is `strict` for users; `parity` is developer-only, set with `CURATE_STUBTEST_MODE=parity` (or `stubtest.py --mode parity`) to compare with the original (no flag, no plugin setting). Default `strict` runs every rank in an isolated `uv` env with the node's `deps.txt`, rejects faasr imports and requires every declared output to be uploaded. `parity` reproduces the original: rank 1 only, no dep install, `ModuleNotFoundError` with declared deps counts as a pass.
 - Stub runs never see `GH_PAT`, S3 keys or LLM provider keys; secrets a function declares are passed through.
 - The orchestrator always re-runs the stub test; retries are configurable (`mga_retries`, default 3; `0` = original Claude-SDK behaviour).
 - Catalog `usage_count` is incremented at Gate 4 approval (original: during candidate resolution, `fca.py:238`).

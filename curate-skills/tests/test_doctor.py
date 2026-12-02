@@ -203,7 +203,7 @@ def test_catalog(tmp_path):
     assert "will be created" in check(flag=str(tmp_path / "new" / "deeper"))[1]
     assert "(from --catalog-dir)" in check(flag=str(cat), env={"CURATE_CATALOG_DIR": "/elsewhere"})[1]
     assert "(from plugin setting)" in check(config=str(cat))[1]
-    assert "(from default)" in check(config="${user_config.catalog_dir}")[1]
+    assert "(from default (plugin setting not filled in))" in check(config="${user_config.catalog_dir}")[1]
     f = tmp_path / "file"
     f.write_text("x")
     assert check(flag=str(f))[0] == "fail"
@@ -546,7 +546,7 @@ def test_online_implies_deploy_and_json(all_ok, capsys, monkeypatch):
     out = capsys.readouterr().out
     res = json.loads(out)
     assert res["ok"] is True and [c["check"] for c in res["checks"] if c["group"] == "deploy"] == \
-        ["settings file", "variables", "GitHub token", "auto mode", "repo", "s3"]
+        ["settings file", "variables", "secret shapes", "GitHub token", "auto mode", "repo", "s3"]
     assert TOKEN not in out and "AK-secret-value" not in out and "SK-secret-value" not in out
 
 

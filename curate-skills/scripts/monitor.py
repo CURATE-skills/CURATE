@@ -1,6 +1,6 @@
 # /// script
 # requires-python = "==3.13.*"
-# dependencies = ["FaaSr_py==0.1.13", "PyGithub>=2.8.1", "requests"]  # FaaSr_py pins boto3
+# dependencies = ["FaaSr_py==0.1.13", "PyGithub>=2.8.1", "requests", "pydantic==2.11.7", "cwl-utils==0.47", "pyyaml==6.0.2", "pegasus-wms.api==5.1.3"]  # FaaSr_py pins boto3
 # ///
 # Copyright (c) 2026 Nolan Cutler. MIT License; see NOTICE.
 # Follows CURATE-prototype's run monitor (src/faasr_agents/faasr/runtime/, vendored in
@@ -22,7 +22,7 @@ GRACE_SECONDS after the action's last run before they count as not written.
 
 Results: success / success_unconfirmed (Gate 5 asks the user to accept it) / failure / pending
 (timeout after `monitor_minutes`). `poll` returns after `--chunk-seconds` with `lines` (one per
-change, per action) for the stage to print; the full report goes to deploy/monitor-report.md.
+change, per action) for the stage to print; the full report goes to the run's monitor-report.md.
 After a failure or timeout, polling again re-checks the same invocation and replaces the verdict.
 It never writes to GitHub or S3. It records state.json only for a run at stage `monitor`; for any
 other run it is report-only and writes nothing.
@@ -46,6 +46,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import deploy as D  # noqa: E402
 import envfile  # noqa: E402
 import leakcheck  # noqa: E402
+from runstate import RUN_HELP  # noqa: E402
 from vendor.faasr_runtime.artifacts import build_artifact_list  # noqa: E402
 
 FAILED_RX = re.compile(r"\[[\d\.]+?\] \[ERROR\]")  # vendored faasr_function.FaaSrFunction.failed_regex
@@ -143,6 +144,27 @@ def declared_outputs(wf: dict) -> list[dict]:
             n = max([counts.get(_rank_of(x)[0], 1) for x in nxt if isinstance(x, str)] or [1])
         out += [{"action": art["action"], "key": key.replace("{rank}", str(r))} for r in range(1, n + 1)]
     return out
+
+
+def built_outputs(wf: dict, manifest: dict) -> list[dict]:
+    """The objects a bundle's builder says the run writes (outputs.json, from cwl_faasr.py): each
+    file under its action's folder as the deploy copy names it (the folder carries the deploy
+    suffix). Nothing is worked out from file names."""
+    out = []
+    for f in manifest.get("files") or []:
+        folder = ((wf.get("ActionList") or {}).get(f["action"], {}).get("Arguments") or {}).get("folder")
+        out.append({"action": f["action"], "key": f"{folder}/{f['file']}" if folder else f["file"]})
+    return out
+
+
+def run_outputs(run_p: Path, s: dict, wf: dict) -> list[dict]:
+    """The run's declared outputs: from the execution bundle's outputs.json (cwl_faasr writes one),
+    else from workflow.json's Arguments."""
+    bundle = (s.get("execution") or {}).get("bundle_dir")
+    manifest = Path(bundle) / "outputs.json" if bundle else None
+    if manifest and manifest.is_file():
+        return built_outputs(wf, json.loads(manifest.read_text()))
+    return declared_outputs(wf)
 
 
 def invocation_folder(wf: dict, invocation_id: str, invocation_timestamp: str) -> str:
@@ -324,7 +346,7 @@ def poll_once(ctx: dict, matches: dict) -> dict:
 
     dispatched = _iso(dep["dispatched_at"])
     outputs_now = []
-    for o in declared_outputs(wf):
+    for o in ctx.get("outputs") or declared_outputs(wf):
         h = s3.head(o["key"])
         state = ("missing" if h is None else
                  "stale" if h.get("last_modified") and _iso(h["last_modified"]) < dispatched else "present")
@@ -487,10 +509,14 @@ def summary_md(snap: dict, dep: dict, mode: str, minutes_used: float | None = No
 # ── poll command ─────────────────────────────────────────────────────────────
 
 def _setting(flag, env_var: str, config, default, cast):
-    for v, src in ((flag, "flag"), (os.environ.get(env_var), env_var), (config, "plugin setting")):
-        if v not in (None, "") and not str(v).startswith("${"):
-            return cast(v), src
-    return default, "default"
+    """flag > env_var > plugin setting > default (settings.resolve: a placeholder the skill passed
+    unfilled, e.g. '${user_config.monitor_minutes}' or a bare 'monitor_minutes', is not a value)."""
+    import settings
+    key = next((k for k, v in settings.ENV.items() if v == env_var), env_var.lower())
+    try:
+        return settings.resolve(flag, key, config, default, cast, env_var=env_var)
+    except ValueError as e:
+        raise InputError(str(e)) from e
 
 
 def _context(run: str, opener, s3_factory) -> tuple[dict, dict, dict]:
@@ -498,7 +524,7 @@ def _context(run: str, opener, s3_factory) -> tuple[dict, dict, dict]:
     dep = s.get("deploy") or {}
     if not dep.get("invocation_id") or not dep.get("dispatched_at"):
         raise InputError("this run has no deployed invocation (deploy.py invoke has not run)")
-    wf_path = Path(run) / "deploy" / "workflow.json"
+    wf_path = D.files_dir(run, s) / "deploy" / "workflow.json"
     if not wf_path.is_file():
         raise InputError(f"{wf_path} not found (the deploy copy written by the upload step)")
     wf = json.loads(wf_path.read_text())
@@ -507,7 +533,8 @@ def _context(run: str, opener, s3_factory) -> tuple[dict, dict, dict]:
         raise InputError("no GitHub token: set GH_PAT (as for CURATE) or log in with `gh auth login`")
     opener = opener or default_opener()
     ctx = {"wf": wf, "deploy": dep, "gh": D.GitHub(token, opener), "opener": opener,
-           "extra": {"gh_token": token}, "s3": (s3_factory or s3_reader)(wf)}
+           "extra": {"gh_token": token}, "s3": (s3_factory or s3_reader)(wf),
+           "outputs": run_outputs(Path(run).resolve(), s, wf)}
     return s, ctx, ctx["extra"]
 
 
@@ -522,7 +549,7 @@ def poll(run: str, chunk: int | None = None, report_only: bool = False, minutes=
     result is `pending` the stage calls again, until a verdict or the `minutes` budget is spent.
 
     `lines` holds one line per change, per action, since the previous call (and the verdict at the
-    end); the full details go to deploy/monitor-report.md and state.json."""
+    end); the full details go to the run's monitor-report.md and state.json."""
     run_p = Path(run)
     s, _ = D.load_run(run)
     record = _recording(s, report_only)
@@ -583,7 +610,8 @@ def poll(run: str, chunk: int | None = None, report_only: bool = False, minutes=
     mode = "recording" if record else "report only"
     summary = status_block(snap, result, settings["minutes"])
     report = summary_md({**snap, "result": result}, dep, mode, used / 60, interim)
-    resume = f"/curate-skills:curate --resume {s['run_id']}"
+    import runstate
+    resume = f"/curate-skills:curate --resume {runstate.handle(s)}"
     out = {"ok": result not in ("failure", "timeout"), "result": result, "lines": lines, "mode": mode,
            "polls": polls, "minutes_used": round(used / 60, 2), "settings": settings,
            "actions_ok": snap["actions_ok"], "outputs_ok": snap["outputs_ok"], "unconfirmed": snap["unconfirmed"],
@@ -591,17 +619,22 @@ def poll(run: str, chunk: int | None = None, report_only: bool = False, minutes=
            **({"rechecked": recheck} if recheck else {}),
            **({"settings_changed": settings_changed} if settings_changed else {})}
     if result in ("timeout", "failure"):
-        out.update(resume_command=resume, recheck_command=f"/curate-skills:curate-monitor --run {s['run_id']}")
+        recheck_cmd = f"/curate-skills:curate-monitor {runstate.flag(s, 'curate-monitor')}"
+        out.update(resume_command=resume, recheck_command=recheck_cmd, stop_message=runstate.stop_message(
+            s, recheck_cmd, "to re-check just this invocation (nothing is redeployed; add --minutes N for a longer watch)"))
     if not record:
         out["report"] = report
         return out
 
-    logs_dir = run_p / "deploy" / "monitor"
+    # the run's logs/ and monitor-report.md (<run>/deploy/ for a run made before execution
+    # runs had their own state)
+    legacy = runstate.is_legacy(run_p, s)
+    logs_dir = run_p / "deploy" / "monitor" if legacy else D.files_dir(run_p, s) / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     for f in snap["faasr"]:  # FaaSr's own S3 logs, redacted; job logs are never saved
         if f["log"]:
             (logs_dir / (f["label"].replace("(", ".").replace(")", "") + ".txt")).write_text(f["log"])
-    report_path = run_p / "deploy" / "monitor-report.md"  # beside the logs folder, which holds FaaSr's logs only
+    report_path = (run_p / "deploy" if legacy else D.files_dir(run_p, s)) / "monitor-report.md"
     report_path.write_text(report + "\n")
     out["details"] = str(report_path)
 
@@ -656,51 +689,154 @@ def accept_unconfirmed(run: str, confirmed: bool) -> dict:
     return {"ok": True, "accepted": True}
 
 
-def download_outputs(run: str, to: str, s3_factory=None) -> dict:
-    """Copy the run's declared output files from S3 (get only) to a local folder outside the run,
-    with a manifest of each file's size, LastModified and sha256. Writes nothing in the run."""
-    import hashlib
-    run_p, dest = Path(run).resolve(), Path(to).expanduser().resolve()
-    if dest == run_p or run_p in dest.parents:
-        raise InputError(f"{dest} is inside the run folder; download outside it")
-    if dest.exists() and any(dest.iterdir()):
-        raise InputError(f"{dest} is not empty; nothing is overwritten")
+ALL_DIR = "_all"  # outputs/_all/: with --all, every object the run wrote, as in its S3 folder
+RESERVED = ("manifest.json", "run-report.json", "FAILED.txt")  # names CURATE uses in outputs/
+
+
+def built_deliverables(run_p: Path, s: dict, wf: dict) -> list[dict] | None:
+    """The run's deliverables from its bundle's outputs.json: [{action, key, deliver_as}], the key
+    as the deploy copy names it; None for a bundle without deliverables (built before they were
+    recorded)."""
+    bundle = (s.get("execution") or {}).get("bundle_dir")
+    path = Path(bundle) / "outputs.json" if bundle else None
+    if not (path and path.is_file()):
+        return None
+    m = json.loads(path.read_text())
+    if "deliverables" not in m:
+        return None
+    action_of = {f["file"]: f["action"] for f in m.get("files") or []}
+    out = []
+    for d in m["deliverables"]:
+        action = action_of.get(d["file"])
+        folder = ((wf.get("ActionList") or {}).get(action, {}).get("Arguments") or {}).get("folder")
+        out.append({"action": action, "key": f"{folder}/{d['file']}" if folder else d["file"],
+                    "deliver_as": d["deliver_as"]})
+    return out
+
+
+def download_outputs(run: str, to: str | None = None, s3_factory=None, all_files: bool = False) -> dict:
+    """Copy the run's deliverables from S3 (get only) to their curate:deliver_as paths, as Pegasus
+    delivers them (e.g. results/word_count_1.json), with a manifest of each file's size,
+    LastModified and sha256. `all_files` (--all) also copies every object the run wrote, under
+    _all/ as in the run's S3 folder. By default into the run's own outputs/ (its results folder);
+    `to`: an empty folder outside the run instead. A bundle without deliverables (built before they
+    were recorded) saves every object under its S3 name, as before.
+
+    In the run's outputs/, a later download fills it in (outputs_dir: a partial download, then a
+    full one): files already there with the same bytes are kept, the rest are fetched; a file
+    there whose bytes differ is never overwritten (it is reported as skipped). Writes nothing else
+    in the run."""
+    import outputs_dir as O
+    run_p = Path(run).resolve()
     s, _ = D.load_run(run)
     if not (s.get("deploy") or {}).get("invocation_id"):
         raise InputError("this run has no deployed invocation")
-    wf = json.loads((run_p / "deploy" / "workflow.json").read_text())
+    own = D.files_dir(run_p, s) / "outputs"
+    dest = Path(to).expanduser().resolve() if to else own
+    earlier: dict = {}
+    if dest == own:
+        if (dest / O.MANIFEST).is_file():
+            earlier = O.read_manifest(dest)
+            if O.invocation_id(earlier) != s["deploy"]["invocation_id"]:
+                raise InputError(f"{dest} holds the outputs of invocation {O.invocation_id(earlier)}, not this "
+                                 f"run's {s['deploy']['invocation_id']}; nothing is overwritten (use --to <folder>)")
+        elif dest.exists() and any(dest.iterdir()):
+            raise InputError(f"{dest} is not empty and has no manifest.json; nothing is overwritten (use --to <folder>)")
+    else:
+        if dest == run_p or run_p in dest.parents:
+            raise InputError(f"{dest} is inside the run folder; download outside it (or leave out --to: the "
+                             "run's outputs/)")
+        if dest.exists() and any(dest.iterdir()):
+            raise InputError(f"{dest} is not empty; nothing is overwritten")
+    wf = json.loads((D.files_dir(run_p, s) / "deploy" / "workflow.json").read_text())
     s3 = (s3_factory or s3_reader)(wf)
-    files, skipped = [], []
-    for o in declared_outputs(wf):
-        h = s3.head(o["key"])
-        if h is None:
-            skipped.append({"key": o["key"], "reason": "missing"})
+    # one deployment per version: the run's objects are under <deploy name>/<run id>/ in S3; saved
+    # without that prefix (older runs keep their full keys)
+    strip = (f"{wf['WorkflowName']}/{(s.get('execution') or {}).get('run_id')}/"
+             if (s.get("deploy") or {}).get("scheme") == D.SCHEME else "")
+
+    def in_folder(key: str) -> str:
+        return key[len(strip):] if strip and key.startswith(strip) else key
+
+    deliverables = built_deliverables(run_p, s, wf)
+    wanted = []  # (object, saved as, kind)
+    if deliverables is None:
+        wanted = [(o, in_folder(o["key"]), "file") for o in run_outputs(run_p, s, wf)]
+    else:
+        wanted = [(o, o["deliver_as"], "deliverable") for o in deliverables]
+        if all_files:
+            wanted += [(o, f"{ALL_DIR}/{in_folder(o['key'])}", "all") for o in run_outputs(run_p, s, wf)]
+    files, skipped, fetched = [], [], {}
+    for o, rel, kind in wanted:
+        target = dest / rel
+        if kind == "deliverable" and (rel in RESERVED or rel.split("/", 1)[0] == ALL_DIR):
+            skipped.append({"path": rel, "key": o["key"],
+                            "reason": f"deliver_as {rel!r} is a name CURATE uses in outputs/; not saved"})
             continue
-        data = s3.get_bytes(o["key"])
+        if o["key"] not in fetched:
+            h = s3.head(o["key"])
+            fetched[o["key"]] = (h, s3.get_bytes(o["key"]) if h is not None else None)
+        h, data = fetched[o["key"]]
+        if h is None:
+            skipped.append({"path": rel, "key": o["key"], "reason": "missing"})
+            continue
         leaked = leakcheck.find_leaks(data.decode("utf-8", "ignore"))
         if leaked:
-            skipped.append({"key": o["key"], "reason": f"contains secret values ({', '.join(leaked)}); not saved"})
+            skipped.append({"path": rel, "key": o["key"],
+                            "reason": f"contains secret values ({', '.join(leaked)}); not saved"})
             continue
-        target = dest / o["key"]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        files.append({"key": o["key"], "action": o["action"], "size": h.get("size"), "bytes": len(data),
-                      "last_modified": h.get("last_modified"), "sha256": hashlib.sha256(data).hexdigest(),
-                      "saved_as": str(target)})
-    manifest = {"run": s["run_id"], "invocation_id": s["deploy"]["invocation_id"], "bucket": s3.bucket,
-                "downloaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "files": files,
-                "skipped": skipped}
-    dest.mkdir(parents=True, exist_ok=True)
-    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    return {"ok": not skipped, **manifest, "manifest": str(dest / "manifest.json")}
+        status = O.place(dest, rel, data)
+        if status == "differs":
+            skipped.append({"path": rel, "key": o["key"], "reason": f"{target} differs from S3; not overwritten"})
+            continue
+        files.append(O.file_entry(rel, kind, data, status, {
+            "key": o["key"], "action": o["action"], "last_modified": h.get("last_modified"),
+            "saved_as": str(target)}))
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    contents = ("every object under its S3 name (this run's bundle lists no deliverables)" if deliverables is None
+                else "the deliverables at their deliver_as paths" + (", and every object under _all/"
+                                                                     if all_files else ""))
+    manifest = O.write_manifest(
+        dest, run=s["run_id"], target="faasr", result=(s.get("monitor") or {}).get("result"), files=files,
+        skipped=skipped, earlier=earlier, written_at=now,
+        details={"invocation_id": s["deploy"]["invocation_id"], "bucket": s3.bucket, "contents": contents})
+    return {"ok": not skipped, **manifest, "manifest": str(dest / O.MANIFEST), "to": str(dest)}
 
 
 def status(run: str) -> dict:
-    s, _ = D.load_run(run)
+    s = D.load_state_only(run)  # needs no bundle
     mon = s.get("monitor") or {}
     return {"ok": True, "stage": s.get("stage"), "result": mon.get("result"), "accepted": mon.get("accepted"),
             "minutes_used": round(float(mon.get("seconds_used") or 0) / 60, 2), "settings": mon.get("settings"),
-            "summary": mon.get("summary")}
+            "summary": mon.get("summary"),
+            **({"deliver_dir": mon["deliver_dir"]} if mon.get("deliver_dir") else {}),  # Pegasus runs only
+            **({"output_dir": mon["output_dir"]} if mon.get("output_dir") else {})}
+
+
+# ── Pegasus runs (pegasus_monitor.py) ────────────────────────────────────────
+
+def _is_pegasus(run: str) -> bool:
+    try:
+        import runstate
+        return runstate.load(run).get("deploy_choice") == "pegasus"
+    except (OSError, ValueError):
+        return False  # the FaaSr path reports a missing or unreadable run as before
+
+
+def _pegasus_main(args, clock, sleep) -> int:
+    """A Pegasus run: no GitHub token or S3; pegasus_monitor polls the Pegasus host."""
+    import pegasus_monitor as PM
+    try:
+        if args.cmd == "download-outputs":
+            raise PM.InputError("a Pegasus run's results are already on disk: the monitor copies them into the "
+                                "run's outputs/ (output_dir in `monitor.py status`) when the workflow finishes")
+        out = PM.poll(args.run, args.chunk, args.report_only, args.minutes, args.interval, args.config_minutes,
+                      clock, sleep)
+    except PM.InputError as e:
+        print(json.dumps({"ok": False, "error": str(e)}))
+        return 2
+    print(json.dumps(out, indent=2))
+    return 0 if out.get("ok") else 1
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -709,7 +845,7 @@ def main(argv=None, opener=None, s3_factory=None, clock=time.monotonic, sleep=ti
     p = argparse.ArgumentParser(prog="monitor.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     q = sub.add_parser("poll", help="poll the run's invocation (read-only), within a time budget")
-    q.add_argument("--run", required=True)
+    q.add_argument("--run", required=True, help=RUN_HELP)
     q.add_argument("--chunk-seconds", "--budget", dest="chunk", type=int,
                    help=f"poll up to this long, save progress, return (default {DEFAULT_CHUNK}; at most "
                         f"{MAX_CALL_SECONDS})")
@@ -717,14 +853,21 @@ def main(argv=None, opener=None, s3_factory=None, clock=time.monotonic, sleep=ti
     q.add_argument("--minutes", help=f"total monitoring minutes (default {DEFAULT_MINUTES}; pinned per run)")
     q.add_argument("--interval", help=f"seconds between polls (default {DEFAULT_INTERVAL})")
     q.add_argument("--config-minutes", help="plugin setting value; empty = unset")
-    sub.add_parser("status").add_argument("--run", required=True)
-    q = sub.add_parser("download-outputs", help="copy the declared outputs from S3 to a local folder (read-only)")
-    q.add_argument("--run", required=True)
-    q.add_argument("--to", required=True, help="an empty folder outside the run")
+    sub.add_parser("status").add_argument("--run", required=True, help=RUN_HELP)
+    q = sub.add_parser("download-outputs", help="copy the deliverables from S3 to their deliver_as paths in the run's outputs/ (S3 read-only)")
+    q.add_argument("--run", required=True, help=RUN_HELP)
+    q.add_argument("--to", help="an empty folder outside the run instead of the run's outputs/")
+    q.add_argument("--all", dest="all_files", action="store_true",
+                   help=f"also copy every object the run wrote (intermediates too) into {ALL_DIR}/")
     q = sub.add_parser("accept-unconfirmed", help="the user accepted runs matched by time only (Gate 5)")
-    q.add_argument("--run", required=True)
+    q.add_argument("--run", required=True, help=RUN_HELP)
     q.add_argument("--confirmed", action="store_true")
     args = p.parse_args(argv)
+    import runstate  # --run: <workflow-id>/<run-id>, a run id or folder; a session: its current run
+    if runstate.resolve_args(args, "run", note=True):
+        return 2
+    if args.cmd in ("poll", "download-outputs") and _is_pegasus(args.run):
+        return _pegasus_main(args, clock, sleep)
     envfile.load()  # ~/.config/curate/.env fills deploy variables the environment leaves unset
     token, _ = D.get_token() if args.cmd == "poll" else (None, None)
     extra = {"gh_token": token} if token else None
@@ -735,7 +878,7 @@ def main(argv=None, opener=None, s3_factory=None, clock=time.monotonic, sleep=ti
         elif args.cmd == "status":
             out = status(args.run)
         elif args.cmd == "download-outputs":
-            out = download_outputs(args.run, args.to, s3_factory)
+            out = download_outputs(args.run, args.to, s3_factory, args.all_files)
         else:
             out = accept_unconfirmed(args.run, args.confirmed)
         return D._print(out, extra)

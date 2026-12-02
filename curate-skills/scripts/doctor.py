@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """curate-doctor: is this machine ready to run curate-skills? Read-only.
 
-  python3 doctor.py [--deploy [--online]] [--plugin-root DIR] [--catalog-dir DIR]
+  python3 doctor.py [--deploy [--online]] [--pegasus] [--plugin-root DIR] [--catalog-dir DIR]
                     [--config-catalog-dir VALUE] [--json]
 
 Core checks (always): uv; the python3 the write-guard hook runs (>= 3.9); uv can provide
@@ -10,6 +10,10 @@ the plugin is not loaded twice; the catalog folder is writable; `.curate/` is gi
 --deploy adds: the deploy variables are set (names only) and a GitHub token is available
 (GH_PAT, else `gh auth token`). --online adds: the action repo and branch are readable with that
 token, and the S3 bucket answers head_bucket (read-only; run through uv with deploy.py's client).
+--pegasus adds the Pegasus target: CURATE_PEGASUS_* settings are valid, the plugin's curate_ir/
+tools are present, and pegasus-version, python3 with Pegasus.api + yaml, HTCondor (condor_q) and
+the container runtime work, here or, when CURATE_PEGASUS_HOST names one, on that ssh host
+(BatchMode, so it never prompts; it only runs those read-only commands there).
 
 Prints one line per check: ok / warn / FAIL. Exit 1 if any check that ran FAILed (core, or
 deploy when asked for), else 0. Never prints a credential value: every line goes through
@@ -33,6 +37,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import envfile  # noqa: E402  (standard library only)
+import images  # noqa: E402  (standard library only)
 import leakcheck  # noqa: E402  (standard library only)
 
 PLUGIN_NAME = "curate-skills"
@@ -114,7 +119,8 @@ def check_uv_envs(r: Report, uv: str | None):
     if not uv:
         r.add("core", "Python 3.13 + packages", "fail", "not checked: uv is missing (see above).")
         return
-    # The stage scripts (pydantic, rank-bm25) and the FaaSr_py validator, each in its own uv env,
+    # The stage scripts (spec.py's header: pydantic, rank-bm25, cwl-utils, pyyaml, boto3, pegasus-wms.api) and the FaaSr_py
+    # validator, each in its own uv env,
     # exactly as the skills run them. Both are read-only; the validator gets an empty workflow.
     code, out, err = _run([uv, "run", "--quiet", str(SCRIPT_DIR / "spec.py"), "--help"], timeout=UV_TIMEOUT)
     stage_ok = code == 0
@@ -126,8 +132,8 @@ def check_uv_envs(r: Report, uv: str | None):
     except (IndexError, ValueError, AttributeError):
         res, val_ok = {}, False
     if stage_ok and val_ok:
-        r.add("core", "Python 3.13 + packages", "ok", "uv provides Python 3.13 with pydantic, rank-bm25 "
-              f"and {FAASR_PY} (cached for later runs)")
+        r.add("core", "Python 3.13 + packages", "ok", "uv provides Python 3.13 with the stage packages "
+              f"(pydantic, rank-bm25, cwl-utils, pyyaml, boto3, pegasus-wms.api) and {FAASR_PY} (cached for later runs)")
         return
     what = ([] if stage_ok else [f"stage scripts: {_tail(err)}"]) + \
            ([] if val_ok else [f"FaaSr_py: {res.get('error') or _tail(err2)}"])
@@ -209,11 +215,13 @@ def check_loaded_once(r: Report, plugin_root: str | None, claude_dir: Path, proj
 
 def resolve_catalog(flag, env, config) -> tuple[Path, str]:
     """As catalog.py (without a run): --catalog-dir > CURATE_CATALOG_DIR > plugin setting > default."""
+    import settings
     for value, source in ((flag, "--catalog-dir"), (env.get("CURATE_CATALOG_DIR"), "CURATE_CATALOG_DIR"),
-                          (config, "plugin setting")):
+                          (settings.plugin_value(config, "catalog_dir"), "plugin setting")):
         if value and str(value).strip() and "${" not in str(value):
             return Path(str(value).strip()).expanduser().resolve(), source
-    return (Path.home() / ".curate" / "catalog").resolve(), "default"
+    return ((Path.home() / ".curate" / "catalog").resolve(),
+            settings.NOT_FILLED if (config or "").strip() else "default")
 
 
 def check_catalog(r: Report, flag, env, config):
@@ -261,6 +269,44 @@ def _key_set(env, name) -> bool:
     return bool(env.get(name) or env.get(name.upper()))
 
 
+# What each secret looks like, to catch a truncated paste or two values run together. Only the
+# length and prefix are checked; a message never holds the value (or its length).
+GH_TOKEN_LENGTHS = {"ghp_": 40, "gho_": 40, "ghu_": 40, "ghs_": 40, "ghr_": 40, "github_pat_": 93}
+
+
+def secret_shape_problems(env) -> list[str]:
+    """Why a secret's shape is implausible, by name only."""
+    out = []
+    tok = str(env.get("GH_PAT", "")).strip()
+    if tok:
+        prefix = next((p for p in GH_TOKEN_LENGTHS if tok.startswith(p)), None)
+        if prefix is None:
+            out.append("GH_PAT does not start like a GitHub token (ghp_… for a classic token): check that the whole "
+                       "token was pasted, on its own line")
+        elif len(tok) != GH_TOKEN_LENGTHS[prefix]:
+            # GitHub doesn't guarantee token lengths: "usually", and only ever a warning
+            out.append(f"GH_PAT has an unusual length for a {prefix}… token (usually {GH_TOKEN_LENGTHS[prefix]} "
+                       "characters): it may be cut short, or run into the next line")
+    access = str(env.get("S3_AccessKey") or env.get("S3_ACCESSKEY") or "").strip()
+    secret = str(env.get("S3_SecretKey") or env.get("S3_SECRETKEY") or "").strip()
+    aws = access[:4] in ("AKIA", "ASIA")
+    if access and (aws and len(access) != 20 or not 3 <= len(access) <= 128):
+        out.append("S3_AccessKey has an unusual length for an access key ID" + (" (usually 20 characters)" if aws else "")
+                   + ": it may be cut short, or run into the next line")
+    if secret and (aws and len(secret) != 40 or not 8 <= len(secret) <= 128):
+        out.append("S3_SecretKey has an unusual length for a secret access key" + (" (usually 40 characters)" if aws else "")
+                   + ": it may be cut short, or run into the next line")
+    return out
+
+
+def check_secret_shapes(r: Report, env):
+    problems = secret_shape_problems(env)
+    if problems:
+        r.add("deploy", "secret shapes", "warn", "; ".join(problems) + " (values not shown)")
+    else:
+        r.add("deploy", "secret shapes", "ok", "GH_PAT and the S3 keys have plausible lengths (values not shown)")
+
+
 def check_settings_file(r: Report, info: dict, deploy: bool):
     """The settings file itself: present, mode 600, readable lines. Names and line numbers only."""
     path = info["path"]
@@ -273,8 +319,12 @@ def check_settings_file(r: Report, info: dict, deploy: bool):
     if info.get("mode") != "600":
         notes.append(f"mode is {info.get('mode')}, not 600: anyone on this machine may read your token and "
                      f"keys. Run: chmod 600 {path}")
-    if info.get("problems"):
-        notes.append("lines not read: " + "; ".join(info["problems"]))
+    glued = [p for p in info.get("problems") or [] if "glued together" in p]
+    unread = [p for p in info.get("problems") or [] if p not in glued]
+    if glued:
+        notes.append("; ".join(glued))
+    if unread:
+        notes.append("lines not read: " + "; ".join(unread))
     if notes:
         r.add("deploy", "settings file", "warn", f"{path}: " + " ".join(notes))
     else:
@@ -307,6 +357,7 @@ def check_deploy_vars(r: Report, env, sources: dict | None = None) -> bool:
 
 
 AUTO_MODE_SCRIPTS = ("deploy.py", "monitor.py")
+PEGASUS_AUTO_MODE_SCRIPTS = ("pegasus_deploy.py", "monitor.py")  # allow_deploy.py --pegasus
 
 
 def _settings_files(claude_dir: Path, project: Path) -> list[tuple[str, Path]]:
@@ -339,9 +390,12 @@ def auto_mode_rule(root: str, script: str) -> str:
     return f"Bash(uv run --quiet {root}/scripts/{script} *)"
 
 
-def check_auto_mode_rules(r: Report, plugin_root: str | None, claude_dir: Path, project: Path):
+def check_auto_mode_rules(r: Report, plugin_root: str | None, claude_dir: Path, project: Path,
+                          scripts=AUTO_MODE_SCRIPTS, group="deploy"):
     """Auto mode's classifier blocks deploy's writing steps (the skill's own permissions cover only
-    the first turn); a narrow allow rule for deploy.py / monitor.py lets them through."""
+    the first turn); a narrow allow rule for deploy.py / monitor.py (Pegasus: pegasus_deploy.py /
+    monitor.py) lets them through."""
+    flag = " --pegasus" if group == "pegasus" else ""
     root = plugin_root if plugin_root and not plugin_root.startswith("${") else str(SCRIPT_DIR.parent)
     roots = list(dict.fromkeys([root.rstrip("/"), str(Path(root).resolve())]))
     found: dict = {}
@@ -350,18 +404,19 @@ def check_auto_mode_rules(r: Report, plugin_root: str | None, claude_dir: Path, 
             allow = (json.loads(f.read_text()).get("permissions") or {}).get("allow") or []
         except (OSError, ValueError, AttributeError):
             continue
-        for script in AUTO_MODE_SCRIPTS:
+        for script in scripts:
             if any(isinstance(x, str) and _bash_rule_covers(x, roots, script) for x in allow):
                 found.setdefault(script, scope)
-    missing = [s for s in AUTO_MODE_SCRIPTS if s not in found]
+    missing = [s for s in scripts if s not in found]
     if not missing:
-        r.add("deploy", "auto mode", "ok", "allow rules for " + ", ".join(f"{s} ({found[s]} settings)"
-                                                                            for s in AUTO_MODE_SCRIPTS))
+        r.add(group, "auto mode", "ok", "allow rules for " + ", ".join(f"{s} ({found[s]} settings)"
+                                                                         for s in scripts))
         return
     rules = ", ".join(auto_mode_rule(root, s) for s in missing)
-    r.add("deploy", "auto mode", "warn", "In auto mode, deploy will be blocked after the first step. Add: "
+    what = "the Pegasus run" if group == "pegasus" else "deploy"
+    r.add(group, "auto mode", "warn", f"In auto mode, {what} will be blocked after the first step. Add: "
           f"{rules} to ~/.claude/settings.json (permissions → allow) — in Claude Code: "
-          f"! uv run --quiet {root}/scripts/allow_deploy.py — or use manual mode for deploy.")
+          f"! uv run --quiet {root}/scripts/allow_deploy.py{flag} — or use manual mode for {what}.")
 
 
 def gh_cli_token() -> str | None:
@@ -522,6 +577,109 @@ def s3_probe() -> int:
     return 0
 
 
+# ── pegasus ──────────────────────────────────────────────────────────────────
+
+PLUGIN_DIR = SCRIPT_DIR.parent
+PEGASUS_TOOLS = ("curate_ir/backends/pegasus_backend.py",
+            "curate_ir/runner/curate_run.py")
+PEGASUS_RUNTIMES = ("docker", "singularity")
+DEFAULT_PEGASUS_IMAGE = envfile.DEFAULT_PEGASUS_IMAGE
+pegasus_settings = envfile.pegasus_settings
+# An ssh destination as ~/.ssh/config names it, or user@host: never an option (leading '-').
+SSH_HOST_RX = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
+SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5")
+PEGASUS_PY = 'PYTHONPATH="$(pegasus-config --python)" python3 -c "import Pegasus.api, yaml"'
+
+
+def _on(host: str | None, command: str, timeout=60):
+    """Run a shell command here, or on `host` through ssh (no password prompt, 5 s to connect)."""
+    if host is None:
+        return _run(["sh", "-c", command], timeout=timeout)
+    return _run(["ssh", *SSH_OPTS, host, command], timeout=timeout)
+
+
+def check_pegasus_settings(r: Report, s: dict) -> bool:
+    where = f"ssh host {s['host']}" if s["host"] else "this machine (CURATE_PEGASUS_HOST unset or local)"
+    bad = []
+    if s["host"] and not SSH_HOST_RX.match(s["host"]):
+        bad.append(f"CURATE_PEGASUS_HOST {s['host']!r} is not an ssh host name (letters, digits, . _ - @; "
+                   "no spaces, not starting with -)")
+    if s["runtime"] not in PEGASUS_RUNTIMES:
+        bad.append(f"CURATE_PEGASUS_RUNTIME is {s['runtime']!r}; use docker or singularity")
+    elif not bad:  # the image check may ssh to the host for a file:// image
+        img = images.check_image(s["image"], s["runtime"], s["host"], runner=_run)
+        if not img["ok"]:
+            bad.append(f"CURATE_PEGASUS_IMAGE: {img['error']}")
+    if bad:
+        r.add("pegasus", "settings", "fail", "; ".join(bad) + ". Fix it in ~/.config/curate/.env.")
+        return False
+    r.add("pegasus", "settings", "ok", f"runs on {where}; runtime {s['runtime']}; default image {s['image']}")
+    return True
+
+
+def check_ir_tools(r: Report, plugin_dir: Path = PLUGIN_DIR):
+    missing = [t for t in PEGASUS_TOOLS if not (plugin_dir / t).is_file()]
+    if missing:
+        r.add("pegasus", "IR tools", "fail", f"missing in the plugin ({plugin_dir}): {', '.join(missing)}. "
+              "Reinstall or update curate-skills.")
+    else:
+        r.add("pegasus", "IR tools", "ok", f"{plugin_dir / 'curate_ir'}")
+
+
+def check_pegasus_host(r: Report, s: dict):
+    """Pegasus, its Python API, HTCondor and the container runtime, here or on the ssh host."""
+    host = s["host"]
+    there = f" on {host}" if host else ""
+    if host:
+        code, out, err = _on(host, "true", timeout=20)
+        if code != 0:
+            r.add("pegasus", "ssh", "fail", f"cannot log in to {host} without a prompt ({_tail(err)}). Check "
+                  f"`ssh {host} true` works in a terminal (key-based login, host key accepted).")
+            r.add("pegasus", "pegasus", "fail", f"not checked: {host} is not reachable (see above).")
+            return
+        r.add("pegasus", "ssh", "ok", f"{host} reachable (key-based, no prompt)")
+
+    code, out, err = _on(host, "pegasus-version")
+    ver = (out or "").strip()
+    if code != 0 or not ver:
+        r.add("pegasus", "pegasus-version", "fail", f"pegasus-version not found or failed{there} ({_tail(err)}). "
+              "Install Pegasus 5.1+ (pegasus-env's setup_server.sh install) and put it on PATH.")
+        return
+    major = ver.split(".")[0]
+    r.add("pegasus", "pegasus-version", "ok" if major == "5" else "warn",
+          f"Pegasus {ver}{there}" + ("" if major == "5" else "; CURATE is tested with Pegasus 5.1"))
+
+    code, out, err = _on(host, PEGASUS_PY)
+    if code != 0:
+        r.add("pegasus", "Pegasus Python API", "fail", f"python3{there} cannot import Pegasus.api and yaml with "
+              f"PYTHONPATH=$(pegasus-config --python) ({_tail(err)}). Install python3-yaml / Pegasus's Python "
+              "package for the system python3.")
+    else:
+        r.add("pegasus", "Pegasus Python API", "ok", f"python3{there} imports Pegasus.api and yaml")
+
+    code, out, err = _on(host, "condor_q -totals")
+    if code != 0:
+        r.add("pegasus", "HTCondor", "fail", f"condor_q{there} failed ({_tail(err)}). Is HTCondor installed "
+              "and running (`systemctl status condor`)?")
+    else:
+        r.add("pegasus", "HTCondor", "ok", f"the HTCondor scheduler{there} answers")
+
+    if s["runtime"] == "docker":
+        code, out, err = _on(host, "docker info --format '{{.ServerVersion}}'")
+        if code != 0:
+            r.add("pegasus", "container runtime", "fail", f"docker{there} is not usable by this user "
+                  f"({_tail(err)}). Install Docker and add the user to the docker group (log out and in).")
+        else:
+            r.add("pegasus", "container runtime", "ok", f"Docker {out.strip()}{there}")
+    else:
+        code, out, err = _on(host, "apptainer --version || singularity --version")
+        if code != 0:
+            r.add("pegasus", "container runtime", "fail", f"neither apptainer nor singularity found{there}. "
+                  "Install Apptainer, or set CURATE_PEGASUS_RUNTIME=docker.")
+        else:
+            r.add("pegasus", "container runtime", "ok", f"{out.strip()}{there}")
+
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 def run_checks(args, env=None, claude_dir: Path | None = None, opener=None) -> Report:
@@ -537,12 +695,21 @@ def run_checks(args, env=None, claude_dir: Path | None = None, opener=None) -> R
     check_catalog(r, args.catalog_dir, env, args.config_catalog_dir)
     check_gitignore(r, project)
     deploy = args.deploy or args.online
+    pegasus = getattr(args, "pegasus", False)
     # Fill unset deploy variables from ~/.config/curate/.env, as deploy.py and monitor.py do
-    # (environment wins). Only with --deploy; the file's own check runs whenever it exists.
-    info = envfile.load(env if deploy else {}, getattr(args, "env_file", None))
+    # (environment wins). Only with --deploy / --pegasus; the file's own check runs whenever it exists.
+    names = (envfile.DEPLOY_NAMES if deploy else ()) + (envfile.PEGASUS_NAMES if pegasus else ())
+    info = envfile.load(env if names else {}, getattr(args, "env_file", None), names=names or None)
     check_settings_file(r, info, deploy)
+    if pegasus:
+        s = pegasus_settings(env)
+        check_ir_tools(r)
+        if check_pegasus_settings(r, s):
+            check_pegasus_host(r, s)
+        check_auto_mode_rules(r, args.plugin_root, claude_dir, project, PEGASUS_AUTO_MODE_SCRIPTS, "pegasus")
     if deploy:
         check_deploy_vars(r, env, info["sources"])
+        check_secret_shapes(r, env)
         token = check_token(r, env, info["sources"])
         check_auto_mode_rules(r, args.plugin_root, claude_dir, project)
         if args.online:
@@ -568,6 +735,9 @@ def main(argv=None) -> int:
     p.add_argument("--deploy", action="store_true", help="also check deploy variables and a GitHub token")
     p.add_argument("--online", action="store_true", help="with --deploy: also read the action repo and "
                    "head_bucket the S3 bucket (implies --deploy)")
+    p.add_argument("--pegasus", action="store_true", help="also check the Pegasus target: settings, "
+                   "pegasus-version, its Python API, HTCondor and the container runtime (over ssh when "
+                   "CURATE_PEGASUS_HOST names a host)")
     p.add_argument("--plugin-root", help="the plugin folder as loaded (the skill passes ${CLAUDE_PLUGIN_ROOT})")
     p.add_argument("--catalog-dir", help="as /curate --catalog")
     p.add_argument("--config-catalog-dir", help="plugin setting value; empty or unsubstituted = unset")

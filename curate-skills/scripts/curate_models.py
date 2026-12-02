@@ -12,7 +12,7 @@ import sys
 import uuid
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer
 
 
 def clean_dependencies(deps) -> list[str]:
@@ -41,12 +41,19 @@ class IOSpec(BaseModel):
     name: str
     type: str = "any"
     description: str = ""
+    # Plain function contract (scripts/plain_contract.py). An input of kind "folder" reaches the
+    # function as ONE local directory holding every workflow file whose name starts with this
+    # name's prefix (the text before its first {rank}, or the whole name).
+    kind: Literal["file", "folder"] = "file"
+    # How a RANKED step reads a {rank} input: "own" (its own copy, the default) or "all" (every
+    # copy, as a list). Ignored elsewhere: an unranked step always gets every copy.
+    read: Optional[Literal["own", "all"]] = None
 
     @field_validator("name")
     @classmethod
     def _flatten_name(cls, v: str) -> str:
-        """Filenames on the data store are flat — the S3 folder is a separate
-        FaaSr argument"""
+        """File names are flat: the workflow's folder (an S3 prefix on FaaSr) is set once for
+        the whole workflow, never in a file name."""
         return v.rsplit("/", 1)[-1].strip()
 
 
@@ -56,14 +63,14 @@ class FunctionSpec(BaseModel):
     inputs: list[IOSpec] = Field(default_factory=list)
     outputs: list[IOSpec] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)  # PyPI package names
-    secrets: list[str] = Field(default_factory=list)  # uppercase env-var names, read via faasr_secret()
-    rank: int = 1  # >1 → ranked/parallel: invoked as Name(N), each instance gets faasr_rank()
+    secrets: list[str] = Field(default_factory=list)  # uppercase env-var names, read via os.environ
+    rank: int = 1  # >1 → ranked/parallel: N instances, each gets params["rank"] (plain_contract.py)
     # "user_provided": seeded from a user-attached script/function; the MCA decides
     # user_model_mode (verbatim wrap vs adapt), the MGA executes it and verifies parity.
     source: Literal["catalog", "adapt", "new", "cached", "user_provided"] = "new"
     # Only for source == "user_provided". "verbatim": the model's code must not change —
-    # it is copied unchanged and wrapped with FaaSr I/O + an entry function that CALLS
-    # the model. "adapt": the model's own computation must change per the user's request.
+    # it is copied unchanged, with a plain main(inputs, outputs, params) that CALLS the
+    # model. "adapt": the model's own computation must change per the user's request.
     user_model_mode: Optional[Literal["verbatim", "adapt"]] = None
     catalog_id: Optional[str] = None
     code: Optional[str] = None  # Python function source
@@ -103,6 +110,18 @@ class WorkflowEdge(BaseModel):
     condition: Optional[Literal["True", "False"]] = None  # for conditional branching
 
 
+class DateRange(BaseModel):
+    """A date range a step downloads or filters dated data to: an explicit reading of the
+    sketch's words (e.g. "this winter"), shown at Gate 2 as an assumption. Shaped so it can later
+    become workflow inputs (`<name>_start`, `<name>_end` in inputs.yml); not wired up yet."""
+    name: str  # a Python identifier naming the range, e.g. "winter"
+    start: str  # ISO date YYYY-MM-DD, inclusive
+    end: str  # ISO date YYYY-MM-DD, inclusive
+    nodes: list[str] = Field(default_factory=list)  # the steps that use it
+    source: str = ""  # the dataset it is taken from, e.g. "GHCN-Daily station USC00351862"
+    phrase: str = ""  # the user's words it reads, e.g. "this winter"
+
+
 class WorkflowSpec(BaseModel):
     name: str
     description: str = ""
@@ -118,6 +137,21 @@ class WorkflowSpec(BaseModel):
     # consequential first: those that change the numbers, then presentation and format.
     assumptions: list[str] = Field(default_factory=list)  # affect the results
     presentation_assumptions: list[str] = Field(default_factory=list)  # layout, formats, dpi, source URL
+    # The dated data each step uses, as explicit ranges, and the date resolve took as "today" when it
+    # read relative phrases ("this winter"). Left out of the dump when unset, so the hash of a spec
+    # without them is what it was before they existed.
+    date_ranges: list[DateRange] = Field(default_factory=list)
+    resolved_on: Optional[str] = None  # ISO date
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_dates(self, handler):
+        d = handler(self)
+        if isinstance(d, dict):
+            if not d.get("date_ranges"):
+                d.pop("date_ranges", None)
+            if d.get("resolved_on") is None:
+                d.pop("resolved_on", None)
+        return d
 
 
 # Run-state / provenance fields that describe how a particular run sourced a
@@ -136,8 +170,11 @@ class CatalogEntry(BaseModel):
 
 class WorkflowEntry(BaseModel):
     """A stored, reusable complete workflow (analogous to CatalogEntry)."""
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))  # kept as an alias of workflow_id
     workflow_spec: WorkflowSpec
+    workflow_id: Optional[str] = None  # <name>-v<N>; entries saved before IDs have none
+    version: Optional[int] = None
+    content_hash: Optional[str] = None  # spec_cwl.content_hash: only detects duplicates
     keywords: list[str] = Field(default_factory=list)
     provenance: str = ""  # e.g. "user request"
     usage_count: int = 0

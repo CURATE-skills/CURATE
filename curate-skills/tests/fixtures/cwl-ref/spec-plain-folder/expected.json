@@ -1,0 +1,304 @@
+{
+ "jobs": {
+  "name": "t2",
+  "description": "t2",
+  "defaults": {
+   "image": "docker:///python:3.12-slim",
+   "resources": {
+    "cpus": 1,
+    "memory_mb": 2048
+   }
+  },
+  "inputs": [],
+  "outputs": [
+   {
+    "file": "h__output1__p.txt",
+    "deliver_as": "results/p.txt"
+   }
+  ],
+  "nodes": [
+   {
+    "id": "w",
+    "_origin": "w",
+    "_assign": {},
+    "code": "functions/w.py",
+    "entrypoint": "main",
+    "inputs": {},
+    "outputs": {
+     "output1": "w__output1__notes.txt"
+    },
+    "params": {}
+   },
+   {
+    "id": "g",
+    "_origin": "g",
+    "_assign": {},
+    "code": "functions/g.py",
+    "entrypoint": "main",
+    "inputs": {
+     "input1": {
+      "folder": [
+       "w__output1__notes.txt"
+      ]
+     }
+    },
+    "outputs": {
+     "output1": "g__output1__o.txt"
+    },
+    "params": {}
+   },
+   {
+    "id": "h",
+    "_origin": "h",
+    "_assign": {},
+    "code": "functions/h.py",
+    "entrypoint": "main",
+    "inputs": {
+     "input1": "g__output1__o.txt"
+    },
+    "outputs": {
+     "output1": "h__output1__p.txt"
+    },
+    "params": {}
+   }
+  ],
+  "_base": "<fixture>"
+ },
+ "pegasus": {
+  "workflow": {
+   "pegasus": "5.0.4",
+   "name": "t",
+   "metadata": {
+    "curate.transformations": "{\"w\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"g\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"h\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
+    "curate.replicas": "{\"code__w__w.py\": \"functions/w.py\", \"code__g__g.py\": \"functions/g.py\", \"code__h__h.py\": \"functions/h.py\"}",
+    "curate.deliverables": "[{\"file\": \"h__output1__p.txt\", \"deliver_as\": \"results/p.txt\"}]"
+   },
+   "jobs": [
+    {
+     "type": "job",
+     "name": "w",
+     "id": "w",
+     "arguments": [
+      "--code",
+      "code__w__w.py",
+      "--entrypoint",
+      "main",
+      "--out",
+      "output1=w__output1__notes.txt",
+      "--params-json",
+      "'{}'"
+     ],
+     "uses": [
+      {
+       "lfn": "code__w__w.py",
+       "type": "input"
+      },
+      {
+       "lfn": "w__output1__notes.txt",
+       "type": "output",
+       "stageOut": false,
+       "registerReplica": true
+      }
+     ]
+    },
+    {
+     "type": "job",
+     "name": "g",
+     "id": "g",
+     "arguments": [
+      "--code",
+      "code__g__g.py",
+      "--entrypoint",
+      "main",
+      "--in-dir",
+      "input1=w__output1__notes.txt",
+      "--out",
+      "output1=g__output1__o.txt",
+      "--params-json",
+      "'{}'"
+     ],
+     "uses": [
+      {
+       "lfn": "code__g__g.py",
+       "type": "input"
+      },
+      {
+       "lfn": "w__output1__notes.txt",
+       "type": "input"
+      },
+      {
+       "lfn": "g__output1__o.txt",
+       "type": "output",
+       "stageOut": false,
+       "registerReplica": true
+      }
+     ]
+    },
+    {
+     "type": "job",
+     "name": "h",
+     "id": "h",
+     "arguments": [
+      "--code",
+      "code__h__h.py",
+      "--entrypoint",
+      "main",
+      "--in",
+      "input1=g__output1__o.txt",
+      "--out",
+      "output1=h__output1__p.txt",
+      "--params-json",
+      "'{}'"
+     ],
+     "uses": [
+      {
+       "lfn": "code__h__h.py",
+       "type": "input"
+      },
+      {
+       "lfn": "g__output1__o.txt",
+       "type": "input"
+      },
+      {
+       "lfn": "h__output1__p.txt",
+       "type": "output",
+       "stageOut": true,
+       "registerReplica": true
+      }
+     ]
+    }
+   ],
+   "jobDependencies": [
+    {
+     "id": "w",
+     "children": [
+      "g"
+     ]
+    },
+    {
+     "id": "g",
+     "children": [
+      "h"
+     ]
+    }
+   ]
+  },
+  "copy": {},
+  "needed": []
+ },
+ "faasr": {
+  "workflow": {
+   "FunctionInvoke": "w",
+   "WorkflowName": "t",
+   "DefaultDataStore": "S3",
+   "LoggingDataStore": "S3",
+   "FaaSrLog": "FaaSrLog",
+   "InvocationIDFromDate": "%Y-%m-%d-%H-%M-%S",
+   "ActionList": {
+    "w": {
+     "FaaSServer": "My_GitHub_Account",
+     "Type": "Python",
+     "FunctionName": "w",
+     "Arguments": {
+      "folder": "tf",
+      "output1": "w__output1__notes.txt"
+     },
+     "InvokeNext": [
+      "g"
+     ]
+    },
+    "g": {
+     "FaaSServer": "My_GitHub_Account",
+     "Type": "Python",
+     "FunctionName": "g",
+     "Arguments": {
+      "folder": "tf",
+      "input1": "w__output1__notes.txt",
+      "output1": "g__output1__o.txt"
+     },
+     "InvokeNext": [
+      "h"
+     ]
+    },
+    "h": {
+     "FaaSServer": "My_GitHub_Account",
+     "Type": "Python",
+     "FunctionName": "h",
+     "Arguments": {
+      "folder": "tf",
+      "input1": "g__output1__o.txt",
+      "output1": "h__output1__p.txt"
+     },
+     "InvokeNext": []
+    }
+   },
+   "ActionContainers": {
+    "w": "ghcr.io/faasr/github-actions-python:latest",
+    "g": "ghcr.io/faasr/github-actions-python:latest",
+    "h": "ghcr.io/faasr/github-actions-python:latest"
+   },
+   "ComputeServers": {
+    "My_GitHub_Account": {
+     "FaaSType": "GitHubActions",
+     "UserName": "<FAASR_GH_USERNAME>",
+     "ActionRepoName": "<FAASR_ACTION_REPO>",
+     "Branch": "main",
+     "UseSecretStore": true
+    }
+   },
+   "DataStores": {
+    "S3": {
+     "Endpoint": "<FAASR_S3_ENDPOINT>",
+     "Bucket": "<FAASR_S3_BUCKET>",
+     "Region": "<FAASR_S3_REGION>",
+     "AccessKey": "S3_AccessKey",
+     "SecretKey": "S3_SecretKey",
+     "Writable": "TRUE"
+    }
+   },
+   "FunctionGitRepo": {
+    "w": [
+     "<FAASR_GH_USERNAME>/<FAASR_ACTION_REPO>/main/functions/w.py",
+     "<FAASR_GH_USERNAME>/<FAASR_ACTION_REPO>/main/functions/w_main.py"
+    ],
+    "g": [
+     "<FAASR_GH_USERNAME>/<FAASR_ACTION_REPO>/main/functions/g.py",
+     "<FAASR_GH_USERNAME>/<FAASR_ACTION_REPO>/main/functions/g_main.py"
+    ],
+    "h": [
+     "<FAASR_GH_USERNAME>/<FAASR_ACTION_REPO>/main/functions/h.py",
+     "<FAASR_GH_USERNAME>/<FAASR_ACTION_REPO>/main/functions/h_main.py"
+    ]
+   }
+  },
+  "names": {
+   "w/output1": "w__output1__notes.txt",
+   "g/output1": "g__output1__o.txt",
+   "h/output1": "h__output1__p.txt"
+  },
+  "outputs": {
+   "files": [
+    {
+     "action": "w",
+     "file": "w__output1__notes.txt"
+    },
+    {
+     "action": "g",
+     "file": "g__output1__o.txt"
+    },
+    {
+     "action": "h",
+     "file": "h__output1__p.txt"
+    }
+   ],
+   "deliverables": [
+    {
+     "output": "p_txt",
+     "file": "h__output1__p.txt",
+     "deliver_as": "results/p.txt"
+    }
+   ]
+  },
+  "external_inputs": []
+ }
+}
