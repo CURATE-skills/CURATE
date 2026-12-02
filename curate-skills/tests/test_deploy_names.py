@@ -709,7 +709,7 @@ def test_every_main_is_checked_against_the_versions_code(approved_session):  # n
     built["files"][main] += "# not the version's code\n"
     assert D.main_problems(built, vdir, vs) == [
         f"{main} is not byte-identical to the version's " + next(
-            str(st.function["code"]) for sid, st in __import__("execution").load_workflow(vdir, vs).steps.items()
+            str(st.function["code"]) for sid, st in __import__("execution").load_workflow(vdir, deploy=True).steps.items()
             if main.endswith(f"{sid}_main.py"))]
 
 

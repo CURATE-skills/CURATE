@@ -3,7 +3,7 @@
 Both builders name a step output `<step>__<output>[__<values>|__{rank}]__<curate:name>`, with
 <step> a key of workflow.yml's `steps` and <output> one of that step's `out` ids (not a spec slot
 label or a function name, unless the workflow's ids happen to be those). Checked against the raw
-YAML, not the loader, for the e2 and weather specs and the pre-curate:name weather version.
+YAML, not the loader, for the e2 and weather specs.
 """
 import json
 import sys
@@ -27,9 +27,7 @@ SPECS = {"e2": FIXTURES / "e2-stages" / "spec-with-code.json", "weather": FIXTUR
 
 
 def folder_for(which, tmp_path) -> tuple[Path, dict]:
-    data = json.loads((SPECS["weather"] if which == "weather-v1" else SPECS[which]).read_text())
-    if which == "weather-v1":
-        return FIXTURES / "pre-curate-name-weather", data
+    data = json.loads(SPECS[which].read_text())
     out = tmp_path / which
     spec_cwl.write(spec_cwl.build(WorkflowSpec.model_validate(data)), out)
     return out, data
@@ -46,11 +44,11 @@ def check(name: str, want_step: str, want_out: str, ids: dict, where: str):
     assert step in ids and out in ids[step], f"{where}: {name} is not <step id>__<out id> of workflow.yml"
 
 
-@pytest.mark.parametrize("which", ["e2", "weather", "weather-v1"])
+@pytest.mark.parametrize("which", ["e2", "weather"])
 def test_generated_names_use_the_workflow_ids(tmp_path, which):
     folder, data = folder_for(which, tmp_path)
     ids = ids_in(folder)
-    wf = X.load_workflow(folder, {"spec": data})
+    wf = X.load_workflow(folder, deploy=True)
     spec = WorkflowSpec.model_validate(data)
 
     faasr = CF.build(wf, spec.name, spec.folder, spec.compute_target, spec.data_store)

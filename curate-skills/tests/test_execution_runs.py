@@ -266,6 +266,10 @@ def test_gate5_of_a_generation_run_reads_its_execution_run(source_run, capsys):
 
 # ── the two real versions, where they are ──
 
+# the session that approved each real version, as on the machine that ran phase 7
+REAL_SESSIONS = {"weather": "20261122-233637-a0dc", "mapreduce": "20261124-214915-3b2f"}
+
+
 def real_project(tmp_path, which: str) -> tuple[Path, str]:
     """A project as on the machine that ran phase 7, in the layout of then: the real version as
     published (no approved.json) in .curate/workflows/, and the session that approved it (its state
@@ -276,7 +280,7 @@ def real_project(tmp_path, which: str) -> tuple[Path, str]:
     project = tmp_path / "project"
     wid = ident["workflow_id"]
     shutil.copytree(d / "version", ids.legacy_workflows_root(project) / wid)
-    gen = project / ".curate" / "runs" / "20261124-214915-3b2f"
+    gen = project / ".curate" / "runs" / REAL_SESSIONS[which]
     (gen / "history").mkdir(parents=True)
     st = {"schema_version": 2, "run_id": gen.name, "stage": "done", "project_dir": str(project),
           "workflow_id": wid, "version_hash": ident["version_hash"], "spec": spec,
@@ -286,7 +290,23 @@ def real_project(tmp_path, which: str) -> tuple[Path, str]:
     return project, wid
 
 
-@pytest.mark.parametrize("which", ["weather", "mapreduce"])
+def test_a_version_published_before_curate_name_is_refused_at_deploy(tmp_path, capsys):
+    """corvallis-winter-weather-v1 has no curate:name: deploy refuses it, by workflow and from the
+    session that approved it, says to generate a new version, and opens no run."""
+    project, wid = real_project(tmp_path, "weather")
+    old = ids.legacy_workflows_root(project) / wid
+    before = ids.version_hash(old)
+    session = project / ".curate" / "runs" / REAL_SESSIONS["weather"]
+    assert wid == "corvallis-winter-weather-v1" and json.loads((session / "state.json").read_text())["workflow_id"] == wid
+    for args in (["--workflow", wid], ["--from-run", REAL_SESSIONS["weather"]]):
+        code, out = call(S, ["start", "--at", "deploy", *args, "--project-dir", str(project)], capsys)
+        assert code != 0 and not out["ok"], out
+        assert out["error"].startswith(f"{wid} was published before curate:name"), out
+        assert "Generate a new version: --start-at emit --from-run" in out["error"]
+    assert not (old / "runs").exists() and ids.version_hash(old) == before
+
+
+@pytest.mark.parametrize("which", ["mapreduce"])
 def test_the_real_versions_redeploy_by_workflow_from_their_old_location(tmp_path, capsys, which):
     project, wid = real_project(tmp_path, which)
     old = ids.legacy_workflows_root(project) / wid

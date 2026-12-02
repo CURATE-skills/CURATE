@@ -1563,7 +1563,7 @@ def main_problems(built: dict, vdir: Path, s: dict) -> list[str]:
     must be byte-identical to the version's own function code."""
     import execution as X
     import faasr_wrapper as W
-    wf = X.load_workflow(vdir, s)
+    wf = X.load_workflow(vdir, deploy=True)
     out = []
     for sid, st in sorted(wf.steps.items()):
         code_rel = (st.function or {}).get("code")

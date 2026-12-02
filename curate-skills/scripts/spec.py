@@ -2031,6 +2031,10 @@ def _start_deploy(args) -> dict:
     vhash = ids.version_hash(vdir)
     if src and src.get("version_hash") and src["version_hash"] != vhash:
         raise InputError(f"the approved version {wid} changed after it was published; it cannot be used")
+    try:
+        X.load_workflow(vdir, deploy=True)  # refuses a version published before curate:name, before a run opens
+    except X.ExecutionError as e:
+        raise InputError(str(e)) from e
     # the spec: the version's approved.json; for a version published before it, the source run's
     # (a run of a session: that run's), else the run in this project that approved it
     try:

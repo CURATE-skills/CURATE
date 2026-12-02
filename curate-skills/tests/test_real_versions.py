@@ -12,8 +12,9 @@ references (fixtures/real/<workflow>/):
 
 Rebuilding the approved spec gives the published workflow.yml byte for byte (publish's identity
 fields included) and its content hash; building the version today gives the bundles that ran.
-Weather v1 was published before curate:name, so its rebuild is compared with curate:name taken
-out, the same way execution.recover_names checks it.
+Weather v1 was published before curate:name, so deploy refuses it; its rebuild is compared with
+curate:name taken out, and its bundles are built with the names recovered from the approved spec
+(tests/pre_curate_name.py), as they were when it ran.
 """
 import hashlib
 import json
@@ -28,9 +29,11 @@ import yaml
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
 sys.path.insert(0, str(PLUGIN / "curate_ir"))
+sys.path.insert(0, str(PLUGIN / "tests"))
 import cwl_faasr as CF  # noqa: E402
 import execution as X  # noqa: E402
 import ids  # noqa: E402
+import pre_curate_name as OLD  # noqa: E402
 import spec_cwl  # noqa: E402
 from curate_models import WorkflowSpec  # noqa: E402
 
@@ -41,6 +44,24 @@ WORKFLOWS = ["weather", "mapreduce"]
 def ref(which):
     d = REAL / which
     return d, json.loads((d / "spec.json").read_text()), json.loads((d / "identity.json").read_text())
+
+
+def has_names(d: Path) -> bool:
+    return "curate:name" in (d / "version" / "workflow.yml").read_text()
+
+
+def faasr_built(d: Path, spec: dict) -> dict:
+    """The version's FaaSr build: the deploy's (execution.faasr_built), or for weather v1, which
+    deploy refuses, the same build with the names recovered (pre_curate_name)."""
+    if has_names(d):
+        return X.faasr_built({"version_dir": str(d / "version"), "spec": spec}, None)
+    return OLD.faasr_built(d / "version", spec)
+
+
+def pegasus_built(d: Path, spec: dict, name: str, image: str) -> dict:
+    if has_names(d):
+        return X.pegasus_built({"version_dir": str(d / "version"), "spec": spec}, None, name, image)
+    return OLD.pegasus_built(d / "version", spec, name, image)
 
 
 def files(folder: Path) -> dict[str, bytes]:
@@ -66,8 +87,8 @@ def test_the_fixture_is_the_published_version(which):
 def test_rebuilding_the_approved_spec_gives_the_published_version_byte_for_byte(tmp_path, which):
     d, spec, ident = ref(which)
     built = spec_cwl.build(WorkflowSpec.model_validate(spec))
-    if "curate:name" not in (d / "version" / "workflow.yml").read_text():
-        built["workflow"] = X._without_names(built["workflow"])
+    if not has_names(d):
+        built["workflow"] = OLD.without_names(built["workflow"])
     draft = spec_cwl.write(built, tmp_path / "draft")
     pub = ids.publish(draft, ident["workflow_name"], tmp_path / "project", ident["version"], ids.tree_hash(draft))
     assert pub["workflow_id"] == ident["workflow_id"]
@@ -83,8 +104,7 @@ def test_the_version_builds_the_pegasus_jobs_that_ran(which):
     import cwl_pegasus as CP
     d, spec, ident = ref(which)
     ran = yaml.safe_load((d / "pegasus-ir.yaml").read_text())
-    s = {"version_dir": str(d / "version"), "spec": spec}
-    built = X.pegasus_built(s, None, ident["pegasus"]["name"], ident["pegasus"]["image"])
+    built = pegasus_built(d, spec, ident["pegasus"]["name"], ident["pegasus"]["image"])
     assert built["jobs"] == ran["nodes"]
     assert built["deliverables"] == ran["outputs"]
     assert {t["image"] for t in CP.metadata(built["workflow"])["transformations"].values()} == {ran["defaults"]["image"]}
@@ -95,8 +115,7 @@ def test_the_version_builds_the_pegasus_jobs_that_ran(which):
 @pytest.mark.parametrize("which", WORKFLOWS)
 def test_the_version_builds_the_faasr_bundle_that_ran(tmp_path, which):
     d, spec, _ = ref(which)
-    s = {"version_dir": str(d / "version"), "spec": spec}
-    out = CF.write(X.faasr_built(s, None), tmp_path / "bundle")
+    out = CF.write(faasr_built(d, spec), tmp_path / "bundle")
     assert files(out) == files(d / "faasr-bundle")
 
 
@@ -108,13 +127,12 @@ def fingerprint(which: str, tmp: str) -> dict:
     d, spec, ident = ref(which)
     tmp = Path(tmp)
     built = spec_cwl.build(WorkflowSpec.model_validate(spec))
-    if "curate:name" not in (d / "version" / "workflow.yml").read_text():
-        built["workflow"] = X._without_names(built["workflow"])
+    if not has_names(d):
+        built["workflow"] = OLD.without_names(built["workflow"])
     draft = spec_cwl.write(built, tmp / "draft")
     pub = ids.publish(draft, ident["workflow_name"], tmp / "project", ident["version"], ids.tree_hash(draft))
-    s = {"version_dir": str(d / "version"), "spec": spec}
-    bundle = CF.write(X.faasr_built(s, None), tmp / "bundle")
-    peg = X.pegasus_built(s, None, ident["pegasus"]["name"], ident["pegasus"]["image"])
+    bundle = CF.write(faasr_built(d, spec), tmp / "bundle")
+    peg = pegasus_built(d, spec, ident["pegasus"]["name"], ident["pegasus"]["image"])
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
     return {"workflow.yml": sha((Path(pub["dir"]) / "workflow.yml").read_bytes()),
             "content_hash": pub["content_hash"], "version_hash": pub["version_hash"],
@@ -145,8 +163,19 @@ def test_the_same_bytes_under_any_hash_seed(tmp_path, which):
                       "pegasus-workflow.yml": sha((d / "pegasus-workflow.yml").read_bytes())}
 
 
-def test_weather_v1_needs_the_curate_name_fallback():
-    d, spec, _ = ref("weather")
+def test_weather_v1_is_refused_at_deploy_and_mapreduce_is_not():
+    """A version published before curate:name is refused on the deploy path (both targets), with
+    what to do; reading it (load_workflow without deploy) and the builders themselves still work."""
+    d, spec, ident = ref("weather")
     assert all(p.name is None for s in X.load_workflow(d / "version").steps.values() for p in s.op_outputs.values())
-    wf = X.load_workflow(d / "version", {"spec": spec})
+    s = {"version_dir": str(d / "version"), "spec": spec}
+    for build in (lambda: X.load_workflow(d / "version", deploy=True), lambda: X.faasr_built(s, None),
+                  lambda: X.pegasus_built(s, None, ident["pegasus"]["name"], ident["pegasus"]["image"])):
+        with pytest.raises(X.ExecutionError) as e:
+            build()
+        msg = str(e.value)
+        assert msg.startswith("corvallis-winter-weather-v1 was published before curate:name"), msg
+        assert "Generate a new version" in msg and "--start-at emit --from-run" in msg
+    d, spec, _ = ref("mapreduce")
+    wf = X.load_workflow(d / "version", deploy=True)
     assert all(p.name for s in wf.steps.values() for p in s.op_outputs.values())

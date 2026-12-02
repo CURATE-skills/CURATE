@@ -29,7 +29,7 @@ Arguments: `$ARGUMENTS`
   run); the source is never changed:
   `--from-run <session_id>` (copies that session's gate-approved results; `--start-at deploy` deploys
   its workflow version: a run of it works too, as `<workflow-id>/<run-id>`),
-  `--workflow <workflow-id>` (`--start-at deploy` only: deploys that version, e.g. `corvallis-winter-weather-v1`;
+  `--workflow <workflow-id>` (`--start-at deploy` only: deploys that version, e.g. `corvallis-winter-weather-v2`;
   a deploy opens a **run** `<workflow-id>/<run-id>` under `workflows/<workflow-id>/runs/`, not a new
   session: it deploys, monitors and ends at Gate 5 without saving),
   `--from-bundle <folder>` (generate or emit), `--from-file <file>` (see `stage-io.md`),

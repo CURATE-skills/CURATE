@@ -21,9 +21,9 @@ IR v0.2" table only says how the CWL IR was derived. Phase 8 as carried out diff
   5.0.4 or later). The host writes only its own catalogs and `pegasus.properties`. Pegasus runs started
   from an `ir.yaml` folder can no longer be monitored or collected. The jobs are exactly the ones the
   phase-7 runs planned.
-- **Kept:** the `curate:name` fallback for versions published before `curate:name` (rebuilt from the
-  run's approved spec, in memory only), and the multi-source folder gather in the validator and the
-  Pegasus builder (imported CWL may need it; specs never produce it).
+- **Kept:** the multi-source folder gather in the validator and the Pegasus builder (imported CWL
+  may need it; specs never produce it). The `curate:name` fallback for versions published before
+  `curate:name` (2736ee2) was removed in step 8: deploy refuses such a version and asks for a new one.
 - **Reference tests:** `tests/fixtures/cwl-ref/` (16 cases, regenerated only with
   `tests/tools/genfix.py --update`) and `tests/fixtures/real/` (the weather and MapReduce versions that
   ran in phase 7: rebuilding each approved spec gives the published `workflow.yml` byte for byte, its
