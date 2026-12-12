@@ -177,7 +177,7 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"detect\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"assemble\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}}",
+    "curate.transformations": "{\"detect\": {\"resources\": {}}, \"assemble\": {\"resources\": {}}}",
     "curate.replicas": "{\"code__detect__detect.py\": \"functions/detect.py\", \"code__assemble__assemble.py\": \"functions/assemble.py\"}",
     "curate.deliverables": "[{\"file\": \"assemble__row__2019__row_2019.json\", \"deliver_as\": \"results/row_2019.json\"}, {\"file\": \"assemble__row__2020__row_2020.json\", \"deliver_as\": \"results/row_2020.json\"}]",
     "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"assemble\": \"bbfcafd91c4e\", \"detect\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"

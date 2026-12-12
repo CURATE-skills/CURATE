@@ -149,6 +149,18 @@ def _failed_steps(jobs: dict) -> list[str]:
     return [k for k, v in groups(jobs).items() if "failed" in v]
 
 
+def images_lines(rec: dict) -> list[str]:
+    """"- Images: 3 from python:3.13-slim (1 built, 2 reused)": per image, from launch's record. A run
+    launched before step images (rec["image"]) shows the single image it ran in."""
+    steps = rec.get("images") or {}
+    if not steps:
+        return [f"- Image: `{rec['image']}`"] if rec.get("image") else []
+    by_hash = {i["image_hash"]: i for i in steps.values()}
+    src = [i["image_source"] for i in by_hash.values()]
+    base = next(iter(by_hash.values()))["base_image"]
+    return [f"- Images: {len(by_hash)} from {base} ({src.count('built')} built, {src.count('reused')} reused)"]
+
+
 def summary_md(rec: dict, result: str, st: dict, report: dict | None, deliver: str | None,
                out_dir: str | None = None) -> str:
     where = f"`{rec['host']}`" if rec.get("host") else "this machine"
@@ -157,7 +169,7 @@ def summary_md(rec: dict, result: str, st: dict, report: dict | None, deliver: s
     text = {"success": "success", "failure": "failure", "timeout": "not finished yet", "pending": "running"}[result]
     out = [f"**Pegasus run** `{rec.get('name')}` on {where}: {text} — {counts.get('done', 0)}/{n} jobs done"
            + (f", DAGMan exit {st['dagman_exit']}" if st.get("dagman_exit") is not None else ""),
-           f"- Image: `{rec.get('image')}`" + (f" ({rec['image_source']})" if rec.get("image_source") else ""),
+           *images_lines(rec),
            f"- Pegasus run folder: `{rec['run_dir']}`"]
     if report:
         files = [f"`{d}`" for d in report.get("delivered") or []]

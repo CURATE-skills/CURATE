@@ -4,7 +4,7 @@
 # ///
 """The Pegasus builder: a CURATE CWL workflow (docs/CWL_IR.md) -> a Pegasus workflow folder.
 
-  cwl_pegasus.py build workflow.yml [--inputs inputs.yml] --out DIR --name NAME [--image URL]
+  cwl_pegasus.py build workflow.yml [--inputs inputs.yml] --out DIR --name NAME
 
 The workflow is expanded here (cwl/expand_cwl.py: one job per copy) and written as Pegasus's own
 abstract workflow, `workflow.yml`, with the Pegasus Python API (pegasus-wms.api 5.1.3; the file
@@ -18,13 +18,13 @@ gather, `--in-dir` for a folder input, `--out`, `--out-list` for a list output),
 `--params-json '<params>'`. Every file a job reads or writes is in its `uses`; the deliverables are
 staged out. curate:after becomes a job dependency; curate:secrets an HTCondor `getenv` of those
 names (values come from the submit host's environment and never enter a file); curate:run_if is
-refused, since Pegasus runs every job of a fixed DAG. `--image` replaces the workflow's default
-image for this run (Gate 4's "different image"); a step's own image stays.
+refused, since Pegasus runs every job of a fixed DAG. Each step runs in its own image (curate.images),
+built at launch from the workflow's base image and the step's packages.
 
 Nothing in workflow.yml depends on the host: the catalogs (sites, replicas, transformations), which
 need the host's absolute paths, are written there by pegasus_backend.py from the workflow's
 metadata, all of it host-independent:
-  curate.transformations  {step: {"image", "resources"}}   one transformation per step
+  curate.transformations  {step: {"resources"}}            one transformation per step
   curate.replicas         {lfn: path in this folder}       code files and workflow input files
   curate.deliverables     [{"file", "deliver_as"}]          what collect copies to deliver/
   curate.images           {"template", "base", "steps": {step: hash}, "images": {hash: {"packages"}}}
@@ -80,7 +80,7 @@ def code_lfn(job: dict) -> str:
     return f"code__{job['_origin']}__{Path(job['code']).name}"
 
 
-def build(wf, name: str, image: str | None = None) -> dict:
+def build(wf, name: str) -> dict:
     """{"workflow": the Pegasus workflow (dict), "jobs": the expanded jobs (expand_cwl's nodes),
     "deliverables": [{"file", "deliver_as"}], "functions": {code path: text}, "copy": {file: local
     source}, "needed": [files with no local source], "warnings"}. Raises BuildError."""
@@ -109,8 +109,6 @@ def build(wf, name: str, image: str | None = None) -> dict:
     images = step_images.plan(base, {sid: s.packages for sid, s in wf.steps.items()})
     exp = expand_cwl(wf)
     defaults = dict(exp["defaults"])
-    if image:
-        defaults["image"] = image
     copy, needed, replicas = {}, [], {}
     for inp in exp["inputs"]:
         loc = inp["location"]
@@ -126,7 +124,6 @@ def build(wf, name: str, image: str | None = None) -> dict:
         functions.setdefault(n["code"], (wf.base / n["code"]).read_text())
         replicas.setdefault(code_lfn(n), n["code"])
         transformations.setdefault(n["_origin"], {
-            "image": n.get("image") or defaults["image"],
             "resources": {**(defaults.get("resources") or {}), **(n.get("resources") or {})}})
     deliverables = [{"file": o["file"], "deliver_as": o.get("deliver_as", o["file"])} for o in exp["outputs"]]
     workflow = native(name, exp["nodes"], {o["file"] for o in deliverables}, transformations, replicas, deliverables,
@@ -265,14 +262,13 @@ def main(argv=None) -> int:
     b.add_argument("--inputs")
     b.add_argument("--out", required=True)
     b.add_argument("--name", required=True)
-    b.add_argument("--image")
     a = ap.parse_args(argv)
     wf, errors, _ = validate(a.workflow, a.inputs)
     if errors:
         print(json.dumps({"ok": False, "problems": errors}, indent=2))
         return 1
     try:
-        built = build(wf, a.name, a.image)
+        built = build(wf, a.name)
         out = write_folder(a.out, built)
     except BuildError as e:
         print(json.dumps({"ok": False, "problems": e.problems}, indent=2))

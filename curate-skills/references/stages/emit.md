@@ -27,28 +27,19 @@ step 3.
 3. **Gate 4**: `spec.py show --session <session> --gate 4`, print its `markdown` verbatim as a message — never re-formatted (the user does not see tool results) — then its `review_line` (`Full review: <path>`) on its own line. **Print the content first, then ask; never ask before printing it**
    with AskUserQuestion — the returned `question`, `header` and `options`, no previews. Use the
    options exactly as returned: **Approve & deploy to FaaSr (cloud)** / **Approve & run on Pegasus
-   (<where> · <image>)** / **Approve & run on Pegasus with a different image…** / **Approve, no
-   deploy** when the workflow can run on Pegasus (then the question says to type "stop" to stop);
-   otherwise the "different image" option is missing, the Pegasus option reads **Approve & run on
-   Pegasus (not available: <short reason>)**, and **Stop here** is an option —
+   (<where> · N images from <base>)** / **Approve, no deploy** / **Stop here**; when the workflow
+   cannot run on Pegasus, the Pegasus option reads **Approve & run on Pegasus (not available:
+   <short reason>)** —
    every time, also after a change request or a question from the user
    (`<plugin>/references/gates.md`, "Asking at a gate").
    - Approve & deploy to FaaSr (cloud) → `spec.py approve --session <session> --gate 4 --deploy yes` (the
      run goes to the deploy stage, which asks again before each of its four steps).
-   - Approve & run on Pegasus (<where> · <image>), or (not available: …) → `spec.py approve --session <session> --gate 4 --deploy
-     pegasus` (the run goes to the deploy stage). If it is refused, show the `error` exactly (it
-     names why the workflow cannot run on Pegasus, as the Gate 4 content did) and ask again.
-   - Approve & run on Pegasus with a different image… → this run only; the settings file is never
-     changed:
-     1. Ask for the image address (in chat, or AskUserQuestion with the user typing it in "Other").
-        Only the address; never guess one.
-     2. `spec.py pegasus-image --session <session> --image '<address>'` (read-only). If `ok` is false, show
-        the `error` exactly (it says which addresses this runtime accepts) and go back to 1.
-     3. Print its `summary` exactly (the Pegasus summary with that image, package warnings
-        included), then ask with AskUserQuestion: the returned `question`, `header` and `options`
-        (**Yes, use this image** / **Choose another image** / **Back**).
-     4. **Yes** → `spec.py approve --session <session> --gate 4 --deploy pegasus --image '<the returned
-        image>'`. **Choose another image** → 1. **Back** → ask Gate 4 again (step 3 above).
+   - Approve & run on Pegasus (<where> · N images from <base>), or (not available: …) → `spec.py
+     approve --session <session> --gate 4 --deploy pegasus` (the run goes to the deploy stage). If
+     it is refused, show the `error` exactly (it names why the workflow cannot run on Pegasus, as
+     the Gate 4 content did) and ask again. There is no image choice here: each step runs in an
+     image built from the workflow's base image (chosen at Gate 2) and its own pip packages; a
+     different base means going back to Gate 2, which makes a new version.
    - Approve, no deploy → `spec.py approve --session <session> --gate 4 --deploy no` (straight to
      finalize, as before).
    - **Approving publishes the draft** as the workflow's next version, `<name>-v<N>`, in

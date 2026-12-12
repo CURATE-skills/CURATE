@@ -18,7 +18,6 @@ import cwl_faasr as CF  # noqa: E402
 import cwl_pegasus as CP  # noqa: E402
 from cwl.validate import validate  # noqa: E402
 
-IMAGE = "docker:///python:3.12-slim"
 REF = PLUGIN / "tests" / "fixtures" / "cwl-ref"
 
 
@@ -157,8 +156,8 @@ def test_the_same_workflow_gives_the_same_bytes(tmp_path):
     import os
     import subprocess
     code = ("import sys; sys.path[:0] = [sys.argv[1] + '/scripts', sys.argv[1] + '/curate_ir', sys.argv[1] + '/tests']\n"
-            "from test_cwl_builders import e2_wf, IMAGE\nimport cwl_pegasus as CP\n"
-            "sys.stdout.write(CP.dump(CP.build(e2_wf(), 't-flow', image=IMAGE)['workflow']))\n")
+            "from test_cwl_builders import e2_wf\nimport cwl_pegasus as CP\n"
+            "sys.stdout.write(CP.dump(CP.build(e2_wf(), 't-flow')['workflow']))\n")
     outs = {subprocess.run([sys.executable, "-c", code, str(PLUGIN)], capture_output=True, text=True, check=True,
                            env={**os.environ, "PYTHONHASHSEED": seed}).stdout for seed in ("1", "2", "3")}
     assert len(outs) == 1 and outs.pop().startswith("pegasus: 5.0.4")
@@ -166,7 +165,7 @@ def test_the_same_workflow_gives_the_same_bytes(tmp_path):
 
 def test_backend_writes_only_this_hosts_catalogs(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    folder = CP.write_folder(tmp_path / "pegasus", CP.build(e2_wf(), "t-flow", image=IMAGE))
+    folder = CP.write_folder(tmp_path / "pegasus", CP.build(e2_wf(), "t-flow"))
     before = (folder / "workflow.yml").read_bytes()
     B = backend()
     work = B.emit(B.load(folder / "workflow.yml"), tmp_path / "work", "docker")
@@ -219,7 +218,7 @@ def test_each_transformation_points_to_its_own_image(tmp_path, monkeypatch):
 def test_backend_status_and_collect_read_the_native_workflow(tmp_path):
     """status names each job <transformation>_<id> in jobstate.log; collect copies the deliverables the
     workflow's metadata lists. Both read workflow.yml with plain YAML (no Pegasus API)."""
-    folder = CP.write_folder(tmp_path / "pegasus", CP.build(e2_wf(), "t-flow", image=IMAGE))
+    folder = CP.write_folder(tmp_path / "pegasus", CP.build(e2_wf(), "t-flow"))
     B = backend()
     wf = B.load(folder / "workflow.yml")
     work, run_dir = tmp_path / "work", tmp_path / "run"

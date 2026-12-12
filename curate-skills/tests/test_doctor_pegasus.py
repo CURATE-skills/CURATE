@@ -22,7 +22,7 @@ class FakeHost:
         self.calls, self.ssh_ok = [], ssh_ok
         self.answers = {"true": (0, "", ""), "pegasus-version": (0, "5.1.3\n", ""),
                         "import Pegasus.api": (0, "", ""), "condor_q": (0, "", ""),
-                        "docker info": (0, "29.2.1\n", ""), "apptainer": (0, "apptainer version 1.3\n", "")}
+                        "docker info": (0, "29.2.1\n", ""), "curate-images": (0, "", "")}
         self.answers.update(answers or {})
 
     def __call__(self, cmd, timeout=60, **kw):
@@ -38,7 +38,7 @@ class FakeHost:
 
 def test_settings_defaults_and_local():
     s = doctor.pegasus_settings({})
-    assert s == {"host": None, "runtime": "docker", "image": "docker:///python:3.12-slim"}
+    assert s == {"host": None, "runtime": "docker"}  # no image setting (step 10)
     assert doctor.pegasus_settings({"CURATE_PEGASUS_HOST": "local"})["host"] is None
     assert doctor.pegasus_settings({"CURATE_PEGASUS_HOST": " maxwell "})["host"] == "maxwell"
 
@@ -46,9 +46,8 @@ def test_settings_defaults_and_local():
 @pytest.mark.parametrize("env,needle", [
     ({"CURATE_PEGASUS_HOST": "-oProxyCommand=evil"}, "not an ssh host name"),
     ({"CURATE_PEGASUS_HOST": "a host"}, "not an ssh host name"),
-    ({"CURATE_PEGASUS_RUNTIME": "podman"}, "use docker or singularity"),
-    ({"CURATE_PEGASUS_IMAGE": "python:3.12"}, "has no accepted scheme"),
-    ({"CURATE_PEGASUS_IMAGE": "library://x/y:1"}, "needs runtime singularity"),
+    ({"CURATE_PEGASUS_RUNTIME": "podman"}, "use docker (the default)"),
+    ({"CURATE_PEGASUS_RUNTIME": "singularity"}, "only the Docker runtime is supported"),
 ])
 def test_bad_settings_fail_and_skip_host_checks(monkeypatch, env, needle):
     fake = FakeHost()
@@ -77,9 +76,12 @@ def test_local_host_all_ok(monkeypatch):
     r = doctor.Report()
     doctor.check_pegasus_host(r, doctor.pegasus_settings({}))
     got = rows(r)
-    assert list(got) == ["pegasus-version", "Pegasus Python API", "HTCondor", "container runtime"]
+    assert list(got) == ["pegasus-version", "Pegasus Python API", "HTCondor", "container runtime", "image folder"]
     assert all(s == "ok" for s, _ in got.values())
     assert got["pegasus-version"][1] == "Pegasus 5.1.3" and "Docker 29.2.1" in got["container runtime"][1]
+    assert "usable by this user" in got["container runtime"][1] and "~/curate-images/ is writable" in got["image folder"][1]
+    (images,) = [c for c in fake.calls if "curate-images" in c[-1]]
+    assert images[-1] == doctor.IMAGES_WRITABLE and "mkdir" not in images[-1]  # read-only: creates nothing
     assert all(c[:2] == ["sh", "-c"] for c in fake.calls)  # nothing over ssh
     assert any("pegasus-config --python" in c[-1] for c in fake.calls)
 
@@ -88,12 +90,11 @@ def test_remote_host_runs_everything_over_batch_ssh(monkeypatch):
     fake = FakeHost()
     monkeypatch.setattr(doctor, "_run", fake)
     r = doctor.Report()
-    doctor.check_pegasus_host(r, doctor.pegasus_settings({"CURATE_PEGASUS_HOST": "maxwell",
-                                                          "CURATE_PEGASUS_RUNTIME": "singularity"}))
+    doctor.check_pegasus_host(r, doctor.pegasus_settings({"CURATE_PEGASUS_HOST": "maxwell"}))
     got = rows(r)
-    assert list(got) == ["ssh", "pegasus-version", "Pegasus Python API", "HTCondor", "container runtime"]
+    assert list(got) == ["ssh", "pegasus-version", "Pegasus Python API", "HTCondor", "container runtime", "image folder"]
     assert all(s == "ok" for s, _ in got.values()) and "on maxwell" in got["HTCondor"][1]
-    assert "apptainer version" in got["container runtime"][1]
+    assert "~/curate-images/ on maxwell is writable" in got["image folder"][1]
     for c in fake.calls:
         assert c[:6] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "maxwell"]
 
@@ -121,6 +122,31 @@ def test_each_failure_is_reported(monkeypatch, key, answer, check):
     doctor.check_pegasus_host(r, doctor.pegasus_settings({}))
     status, msg = rows(r)[check]
     assert status == "fail" and answer[2].split(":")[-1].strip() in msg
+
+
+def test_an_image_folder_that_cannot_be_written_fails(monkeypatch):
+    monkeypatch.setattr(doctor, "_run", FakeHost({"curate-images": (1, "", "")}))
+    r = doctor.Report()
+    doctor.check_pegasus_host(r, doctor.pegasus_settings({}))
+    status, msg = rows(r)["image folder"]
+    assert status == "fail" and "cannot be written by this user" in msg
+
+
+@pytest.mark.parametrize("where", ["env", "file"])
+def test_an_old_image_setting_is_one_warning_and_nothing_fails(core_ok, tmp_path, where):
+    f = tmp_path / ".env"
+    f.write_text("CURATE_PEGASUS_IMAGE=docker:///me/img:1\n" if where == "file" else "")
+    core_ok.setattr(envfile, "default_path", lambda: f)
+    core_ok.setattr(doctor, "_run", FakeHost())
+    env = {"CURATE_PEGASUS_IMAGE": "docker:///me/img:1"} if where == "env" else {}
+    r = doctor.run_checks(_args(), env=env, claude_dir=tmp_path)  # any doctor run, not only --pegasus
+    warns = [x for x in r.rows if x["check"] == "CURATE_PEGASUS_IMAGE"]
+    assert len(warns) == 1 and warns[0]["status"] == "warn" and not r.failed()
+    assert warns[0]["message"].startswith("CURATE_PEGASUS_IMAGE is no longer used; the base image is chosen at Gate 2")
+    assert ("set in the environment" if where == "env" else f"set in {f}") in warns[0]["message"]
+    assert "docker:///me/img:1" not in warns[0]["message"]  # names and sources only, never the value
+    r = doctor.run_checks(_args(pegasus=True), env=dict(env), claude_dir=tmp_path)
+    assert len([x for x in r.rows if x["check"] == "CURATE_PEGASUS_IMAGE"]) == 1 and not r.failed()
 
 
 def test_old_pegasus_is_a_warning(monkeypatch):

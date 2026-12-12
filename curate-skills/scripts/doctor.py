@@ -10,10 +10,11 @@ the plugin is not loaded twice; the catalog folder is writable; `.curate/` is gi
 --deploy adds: the deploy variables are set (names only) and a GitHub token is available
 (GH_PAT, else `gh auth token`). --online adds: the action repo and branch are readable with that
 token, and the S3 bucket answers head_bucket (read-only; run through uv with deploy.py's client).
---pegasus adds the Pegasus target: CURATE_PEGASUS_* settings are valid, the plugin's curate_ir/
-tools are present, and pegasus-version, python3 with Pegasus.api + yaml, HTCondor (condor_q) and
-the container runtime work, here or, when CURATE_PEGASUS_HOST names one, on that ssh host
-(BatchMode, so it never prompts; it only runs those read-only commands there).
+--pegasus adds the Pegasus target: CURATE_PEGASUS_* settings are valid (runtime docker), the
+plugin's curate_ir/ tools are present, and pegasus-version, python3 with Pegasus.api + yaml,
+HTCondor (condor_q), docker (usable by this user) and a writable ~/curate-images/ work, here or,
+when CURATE_PEGASUS_HOST names one, on that ssh host (BatchMode, so it never prompts; it only runs
+those read-only commands there). An old CURATE_PEGASUS_IMAGE gives one warning (no longer used).
 
 Prints one line per check: ok / warn / FAIL. Exit 1 if any check that ran FAILed (core, or
 deploy when asked for), else 0. Never prints a credential value: every line goes through
@@ -37,7 +38,6 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import envfile  # noqa: E402  (standard library only)
-import images  # noqa: E402  (standard library only)
 import leakcheck  # noqa: E402  (standard library only)
 
 PLUGIN_NAME = "curate-skills"
@@ -583,7 +583,10 @@ PLUGIN_DIR = SCRIPT_DIR.parent
 PEGASUS_TOOLS = ("curate_ir/backends/pegasus_backend.py",
             "curate_ir/runner/curate_run.py")
 PEGASUS_RUNTIMES = ("docker", "singularity")
-DEFAULT_PEGASUS_IMAGE = envfile.DEFAULT_PEGASUS_IMAGE
+RUNTIME_ONLY_DOCKER = ("CURATE_PEGASUS_RUNTIME is singularity, but step images are Docker images: only the Docker "
+                       "runtime is supported. Set CURATE_PEGASUS_RUNTIME=docker (or leave it unset)")
+# ~/curate-images/ (where launch keeps the step images) can be written, or created in a writable home.
+IMAGES_WRITABLE = 'd="$HOME/curate-images"; if [ -d "$d" ]; then test -w "$d"; else test -w "$HOME"; fi'
 pegasus_settings = envfile.pegasus_settings
 # An ssh destination as ~/.ssh/config names it, or user@host: never an option (leading '-').
 SSH_HOST_RX = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]*$")
@@ -604,17 +607,23 @@ def check_pegasus_settings(r: Report, s: dict) -> bool:
     if s["host"] and not SSH_HOST_RX.match(s["host"]):
         bad.append(f"CURATE_PEGASUS_HOST {s['host']!r} is not an ssh host name (letters, digits, . _ - @; "
                    "no spaces, not starting with -)")
-    if s["runtime"] not in PEGASUS_RUNTIMES:
-        bad.append(f"CURATE_PEGASUS_RUNTIME is {s['runtime']!r}; use docker or singularity")
-    elif not bad:  # the image check may ssh to the host for a file:// image
-        img = images.check_image(s["image"], s["runtime"], s["host"], runner=_run)
-        if not img["ok"]:
-            bad.append(f"CURATE_PEGASUS_IMAGE: {img['error']}")
+    if s["runtime"] == "singularity":
+        bad.append(RUNTIME_ONLY_DOCKER)
+    elif s["runtime"] not in PEGASUS_RUNTIMES:
+        bad.append(f"CURATE_PEGASUS_RUNTIME is {s['runtime']!r}; use docker (the default)")
     if bad:
         r.add("pegasus", "settings", "fail", "; ".join(bad) + ". Fix it in ~/.config/curate/.env.")
         return False
-    r.add("pegasus", "settings", "ok", f"runs on {where}; runtime {s['runtime']}; default image {s['image']}")
+    r.add("pegasus", "settings", "ok", f"runs on {where}; runtime {s['runtime']}; each step's image is built at "
+          "launch from the workflow's base image (chosen at Gate 2)")
     return True
+
+
+def check_retired_settings(r: Report, environ, path=None):
+    """One warning for an old CURATE_PEGASUS_IMAGE (environment or settings file); nothing fails."""
+    w = envfile.retired_image_warning(environ, path)
+    if w:
+        r.add("settings", "CURATE_PEGASUS_IMAGE", "warn", w + ".")
 
 
 def check_ir_tools(r: Report, plugin_dir: Path = PLUGIN_DIR):
@@ -664,20 +673,20 @@ def check_pegasus_host(r: Report, s: dict):
     else:
         r.add("pegasus", "HTCondor", "ok", f"the HTCondor scheduler{there} answers")
 
-    if s["runtime"] == "docker":
-        code, out, err = _on(host, "docker info --format '{{.ServerVersion}}'")
-        if code != 0:
-            r.add("pegasus", "container runtime", "fail", f"docker{there} is not usable by this user "
-                  f"({_tail(err)}). Install Docker and add the user to the docker group (log out and in).")
-        else:
-            r.add("pegasus", "container runtime", "ok", f"Docker {out.strip()}{there}")
+    code, out, err = _on(host, "docker info --format '{{.ServerVersion}}'")
+    if code != 0:
+        r.add("pegasus", "container runtime", "fail", f"docker{there} is not usable by this user "
+              f"({_tail(err)}). Install Docker and add the user to the docker group (log out and in); launch "
+              "builds each step's image with it.")
     else:
-        code, out, err = _on(host, "apptainer --version || singularity --version")
-        if code != 0:
-            r.add("pegasus", "container runtime", "fail", f"neither apptainer nor singularity found{there}. "
-                  "Install Apptainer, or set CURATE_PEGASUS_RUNTIME=docker.")
-        else:
-            r.add("pegasus", "container runtime", "ok", f"{out.strip()}{there}")
+        r.add("pegasus", "container runtime", "ok", f"Docker {out.strip()}{there}, usable by this user")
+
+    code, out, err = _on(host, IMAGES_WRITABLE)
+    if code != 0:
+        r.add("pegasus", "image folder", "fail", f"~/curate-images/{there} cannot be written by this user (launch "
+              "keeps the step images there). Fix its permissions, or those of the home folder.")
+    else:
+        r.add("pegasus", "image folder", "ok", f"~/curate-images/{there} is writable")
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
@@ -701,6 +710,7 @@ def run_checks(args, env=None, claude_dir: Path | None = None, opener=None) -> R
     names = (envfile.DEPLOY_NAMES if deploy else ()) + (envfile.PEGASUS_NAMES if pegasus else ())
     info = envfile.load(env if names else {}, getattr(args, "env_file", None), names=names or None)
     check_settings_file(r, info, deploy)
+    check_retired_settings(r, env, getattr(args, "env_file", None))
     if pegasus:
         s = pegasus_settings(env)
         check_ir_tools(r)

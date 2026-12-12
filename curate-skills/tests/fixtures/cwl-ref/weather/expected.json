@@ -130,7 +130,7 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"download_ghcn_station\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"process_weather_variable\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"plot_weather_comparison\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
+    "curate.transformations": "{\"download_ghcn_station\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"process_weather_variable\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"plot_weather_comparison\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
     "curate.replicas": "{\"code__download_ghcn_station__download_ghcn_station.py\": \"functions/download_ghcn_station.py\", \"code__process_weather_variable__process_weather_variable.py\": \"functions/process_weather_variable.py\", \"code__plot_weather_comparison__plot_weather_comparison.py\": \"functions/plot_weather_comparison.py\"}",
     "curate.deliverables": "[{\"file\": \"plot_weather_comparison__output1__corvallis_winter_comparison.png\", \"deliver_as\": \"results/corvallis_winter_comparison.png\"}]",
     "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"download_ghcn_station\": \"799ed6eb034f\", \"plot_weather_comparison\": \"1ac70949d07a\", \"process_weather_variable\": \"c146f6bac754\"}, \"images\": {\"1ac70949d07a\": {\"packages\": [\"matplotlib\", \"pandas\"]}, \"799ed6eb034f\": {\"packages\": [\"requests\"]}, \"c146f6bac754\": {\"packages\": [\"pandas\"]}}}"

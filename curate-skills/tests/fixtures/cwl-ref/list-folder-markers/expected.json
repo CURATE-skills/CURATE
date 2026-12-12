@@ -108,7 +108,7 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"split\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"use\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"extra\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"all\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}}",
+    "curate.transformations": "{\"split\": {\"resources\": {}}, \"use\": {\"resources\": {}}, \"extra\": {\"resources\": {}}, \"all\": {\"resources\": {}}}",
     "curate.replicas": "{\"code__split__split.py\": \"functions/split.py\", \"code__use__use.py\": \"functions/use.py\", \"code__extra__extra.py\": \"functions/extra.py\", \"code__all__all.py\": \"functions/all.py\"}",
     "curate.deliverables": "[{\"file\": \"all__o__summary.json\", \"deliver_as\": \"summary.json\"}]",
     "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"all\": \"bbfcafd91c4e\", \"extra\": \"bbfcafd91c4e\", \"split\": \"bbfcafd91c4e\", \"use\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"

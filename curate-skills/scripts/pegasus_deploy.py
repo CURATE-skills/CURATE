@@ -26,7 +26,7 @@ preflight is read-only. Each step without --confirmed writes nothing and returns
 
 Nothing is overwritten: a target that exists is refused. A failed step can be repeated with
 --overwrite-own, which first removes only what that step itself wrote (from
-the run's deploy-log.jsonl). Settings (CURATE_PEGASUS_HOST / _RUNTIME / _IMAGE) are pinned
+the run's deploy-log.jsonl). Settings (CURATE_PEGASUS_HOST / _RUNTIME) are pinned
 by prepare; later steps refuse if they changed. Prints JSON {"ok", ...}; exit 0 ok, 1 needs
 attention (or confirmation), 2 bad input.
 """
@@ -42,8 +42,8 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
+import envfile  # noqa: E402
 import hostcmd  # noqa: E402
-import images  # noqa: E402
 import leakcheck  # noqa: E402
 import pegasus_target as P  # noqa: E402
 import spec as S  # noqa: E402
@@ -134,20 +134,17 @@ def steps_for(host) -> tuple[str, ...]:
 
 
 def _settings(s: dict) -> dict:
-    """Pinned by prepare; before that, the current settings with the run's own image (chosen at
-    Gate 4 or "Start this run?") if it has one. Includes `image_source`."""
+    """Pinned by prepare; before that, the current settings (host, runtime)."""
     return P.effective(s)
 
 
 def _changed(s: dict) -> dict | None:
-    """After prepare: the settings that differ from what prepare pinned ({name: [pinned, now]}).
-    CURATE_PEGASUS_IMAGE does not count when the run has its own image."""
+    """After prepare: the settings that differ from what prepare pinned ({name: [pinned, now]})."""
     rec = s.get("pegasus") or {}
     if not rec.get("runtime"):
         return None
     cur = P.settings()
-    keys = ["host", "runtime"] + ([] if rec.get("image_choice") else ["image"])
-    diff = {k: [rec.get(k), cur[k]] for k in keys if rec.get(k) != cur[k]}
+    diff = {k: [rec.get(k), cur[k]] for k in ("host", "runtime") if rec.get(k) != cur[k]}
     return diff or None
 
 
@@ -230,12 +227,9 @@ def preflight(run: str, inputs_dir=None) -> dict:
     if st["runtime"] != "docker":
         problems.append(RUNTIME_ONLY_DOCKER)
     lines = [f"Pegasus run `{plan['name']}` on " + (f"`{st['host']}` (over ssh)" if st["host"] else "this machine")
-             + f": {plan['jobs']} jobs, image `{st['image']}` ({st['image_source']}), runtime {st['runtime']}",
+             + f": {plan['jobs']} jobs, runtime {st['runtime']}",
              f"- {P.images_line(plan, st)}"]
-    if "prepare" not in done:
-        img = images.check_image(st["image"], st["runtime"], st["host"], runner=RUN)
-        if not img["ok"]:
-            problems.append(img["error"])
+    warnings = [w for w in [envfile.retired_image_warning()] if w]  # one line; the run continues
 
     code, out, err = _on(st["host"], "pegasus-version", timeout=60)
     if code != 0:
@@ -271,7 +265,8 @@ def preflight(run: str, inputs_dir=None) -> dict:
     lines.append("- delivered when it finishes: " + ", ".join(f"`{d}`" for d in plan["deliverables"]))
     lines += [f"- note: {w}" for w in plan["warnings"]]
     lines.append("- steps: " + " → ".join(steps_for(st["host"])) + (f" (done: {', '.join(done)})" if done else ""))
-    return {"ok": not problems, "problems": problems, "summary": "\n".join(lines), "next_step": nxt,
+    lines += [f"- warning: {w}" for w in warnings]
+    return {"ok": not problems, "problems": problems, "warnings": warnings, "summary": "\n".join(lines), "next_step": nxt,
             "steps": list(steps_for(st["host"])), "done": done, "name": plan["name"]}
 
 
@@ -349,7 +344,7 @@ def _prepare_versioned(run_p, s, st, lay, inputs_dir, spec) -> dict:
     workflow_dir = lay["workflow_dir"]
     name = s["workflow_id"]  # the Pegasus workflow is named after the version, as the FaaSr deployment
     try:
-        built = X.pegasus_built(s, run_p, name, st["image"])
+        built = X.pegasus_built(s, run_p, name)
     except X.ExecutionError as e:
         raise StepError(str(e))
     missing = _inputs(built["needed"], inputs_dir)
@@ -362,8 +357,8 @@ def _prepare_versioned(run_p, s, st, lay, inputs_dir, spec) -> dict:
     v = cwl_pegasus.validate_folder(workflow_dir)
     if v["errors"]:
         raise StepError("the Pegasus workflow folder is not valid: " + " | ".join(v["errors"]))
-    return {"execution": X.finish_pegasus(s, ex), "record": {"name": name, "host": st["host"], "runtime": st["runtime"], "image": st["image"],
-                       "image_source": st["image_source"], "reference": ex["reference"],
+    return {"execution": X.finish_pegasus(s, ex), "record": {"name": name, "host": st["host"], "runtime": st["runtime"],
+                       "base_image": built["images"]["base"], "reference": ex["reference"],
                        "workflow_dir": str(workflow_dir), "inputs_from": str(Path(inputs_dir).resolve()) if inputs_dir else None,
                        "jobs": v["jobs"]},
             "message": f"wrote {workflow_dir} ({v['jobs']} jobs, {ex['reference']}); validated"}

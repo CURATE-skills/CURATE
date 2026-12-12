@@ -21,21 +21,35 @@ DEPLOY_NAMES = ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_ACTION_BRANCH",
                 "FAASR_S3_BUCKET", "FAASR_S3_REGION", "GH_PAT", "S3_AccessKey", "S3_SecretKey",
                 "CURATE_DEPLOY_NAME_SUFFIX", "CURATE_MONITOR_MINUTES")
 # The Pegasus target's settings (none are secrets): where Pegasus runs and how its jobs start.
-PEGASUS_NAMES = ("CURATE_PEGASUS_HOST", "CURATE_PEGASUS_RUNTIME", "CURATE_PEGASUS_IMAGE")
+PEGASUS_NAMES = ("CURATE_PEGASUS_HOST", "CURATE_PEGASUS_RUNTIME")
+# Settings that were removed: still recognized, only to say they are no longer used.
+RETIRED_NAMES = ("CURATE_PEGASUS_IMAGE",)
+IMAGE_SETTING_GONE = "CURATE_PEGASUS_IMAGE is no longer used; the base image is chosen at Gate 2"
 _WANTED = {n.upper() for n in DEPLOY_NAMES}  # what load() takes by default (FaaSr deploy, monitor)
 LINE_RX = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
 
-DEFAULT_PEGASUS_IMAGE = "docker:///python:3.12-slim"
-
 
 def pegasus_settings(env) -> dict:
     """The Pegasus target's settings with their defaults; host is None for this machine.
-    Shared by doctor, Gate 4 and the Pegasus deploy steps."""
+    Shared by doctor, Gate 4 and the Pegasus deploy steps. There is no image setting: each step's
+    image is built from the workflow's base image (chosen at Gate 2) and its packages."""
     host = str(env.get("CURATE_PEGASUS_HOST", "")).strip()
     return {"host": None if host in ("", "local", "localhost") else host,
-            "runtime": str(env.get("CURATE_PEGASUS_RUNTIME", "")).strip() or "docker",
-            "image": str(env.get("CURATE_PEGASUS_IMAGE", "")).strip() or DEFAULT_PEGASUS_IMAGE}
+            "runtime": str(env.get("CURATE_PEGASUS_RUNTIME", "")).strip() or "docker"}
+
+
+def retired_image_warning(environ=None, path: Path | None = None) -> str | None:
+    """The one warning for an old CURATE_PEGASUS_IMAGE (doctor and the Pegasus preflight), naming
+    where it is set (environment or settings file; the environment wins, as for every setting);
+    None when it is not set. Nothing else happens: the run continues."""
+    env = dict(os.environ if environ is None else environ)
+    report = load(env, path, names=RETIRED_NAMES)
+    src = next(iter(report["sources"].values()), None)
+    if not src:
+        return None
+    where = "in the environment" if src == "env" else f"in {report['path']}"
+    return f"{IMAGE_SETTING_GONE} (set {where}; remove it)"
 
 
 def default_path() -> Path:
@@ -45,7 +59,7 @@ def default_path() -> Path:
 def glued(key: str, val: str, line: int) -> str | None:
     """A value holding another setting's `NAME=`: two lines run together (a missing newline), so
     that setting is unset and this value is wrong. Names only, never the value."""
-    for name in DEPLOY_NAMES + PEGASUS_NAMES:
+    for name in DEPLOY_NAMES + PEGASUS_NAMES + RETIRED_NAMES:
         if name.upper() != key.upper() and re.search(re.escape(name) + r"\s*=", val, re.I):
             return (f"line {line} ({key}): its value contains `{name}=` — two lines are glued together (a "
                     f"missing newline), so {name} is not set and {key} is wrong; put {name}= on its own line")

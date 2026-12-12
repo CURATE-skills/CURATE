@@ -1,11 +1,9 @@
 pegasus: 5.0.4
 name: corvallis-winter-weather-1124-2044
 metadata:
-  curate.transformations: '{"download_ghcn_daily": {"image": "file:///images/curate-weather.tar",
-    "resources": {"cpus": 1, "memory_mb": 2048}}, "compare_winter_variable": {"image":
-    "file:///images/curate-weather.tar", "resources": {"cpus": 1, "memory_mb": 2048}},
-    "plot_winter_comparison": {"image": "file:///images/curate-weather.tar", "resources":
-    {"cpus": 1, "memory_mb": 2048}}}'
+  curate.transformations: '{"download_ghcn_daily": {"resources": {"cpus": 1, "memory_mb":
+    2048}}, "compare_winter_variable": {"resources": {"cpus": 1, "memory_mb": 2048}},
+    "plot_winter_comparison": {"resources": {"cpus": 1, "memory_mb": 2048}}}'
   curate.replicas: '{"code__download_ghcn_daily__download_ghcn_daily.py": "functions/download_ghcn_daily.py",
     "code__compare_winter_variable__compare_winter_variable.py": "functions/compare_winter_variable.py",
     "code__plot_winter_comparison__plot_winter_comparison.py": "functions/plot_winter_comparison.py"}'

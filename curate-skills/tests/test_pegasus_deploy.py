@@ -133,8 +133,8 @@ def test_preflight_local(peg_run, fake):
     assert out["steps"] == ["prepare", "launch"] and out["next_step"] == "prepare"
     s = state(peg_run)
     assert out["summary"].startswith(f"Pegasus run `{s['workflow_id']}` "  # named after the version
-                                     "on this machine: 11 jobs, image `docker:///python:3.12-slim` (the built-in default), "
-                                     "runtime docker")
+                                     "on this machine: 11 jobs, runtime docker\n- images: 1 image from python:")
+    assert out["warnings"] == [] and "- warning:" not in out["summary"]
     ir, _, ref = ex(peg_run)
     assert ir.parent.parent.parent.name == state(peg_run)["workflow_id"] and ref.startswith(state(peg_run)["workflow_id"] + "/")
     assert f"- writes `{ir}/` (workflow.yml, functions/ 5 files, inputs/): new" in out["summary"]

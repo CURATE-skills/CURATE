@@ -136,10 +136,10 @@ def real_files(ref: Path, which: str) -> dict[str, bytes]:
     import cwl_pegasus as CP
     import execution as X
     if "curate:name" in (vdir / "workflow.yml").read_text():
-        built = X.pegasus_built({"version_dir": str(vdir), "spec": snap["spec"]}, None, doc["name"], img)
+        built = X.pegasus_built({"version_dir": str(vdir), "spec": snap["spec"]}, None, doc["name"])
     else:  # weather v1, published before curate:name: deploy refuses it; built with the names recovered
         import pre_curate_name
-        built = pre_curate_name.pegasus_built(vdir, snap["spec"], doc["name"], img)
+        built = pre_curate_name.pegasus_built(vdir, snap["spec"], doc["name"])
     out["pegasus-workflow.yml"] = CP.dump(built["workflow"]).encode()  # the native workflow the version builds today
     fb = vdir / "runs" / fr / "bundle"
     for p in sorted(fb.rglob("*")):

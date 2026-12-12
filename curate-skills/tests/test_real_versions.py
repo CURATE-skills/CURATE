@@ -58,10 +58,10 @@ def faasr_built(d: Path, spec: dict) -> dict:
     return OLD.faasr_built(d / "version", spec)
 
 
-def pegasus_built(d: Path, spec: dict, name: str, image: str) -> dict:
+def pegasus_built(d: Path, spec: dict, name: str) -> dict:
     if has_names(d):
-        return X.pegasus_built({"version_dir": str(d / "version"), "spec": spec}, None, name, image)
-    return OLD.pegasus_built(d / "version", spec, name, image)
+        return X.pegasus_built({"version_dir": str(d / "version"), "spec": spec}, None, name)
+    return OLD.pegasus_built(d / "version", spec, name)
 
 
 def files(folder: Path) -> dict[str, bytes]:
@@ -100,14 +100,15 @@ def test_rebuilding_the_approved_spec_gives_the_published_version_byte_for_byte(
 @pytest.mark.parametrize("which", WORKFLOWS)
 def test_the_version_builds_the_pegasus_jobs_that_ran(which):
     """The jobs the version expands to today are exactly the phase-7 run's (its ir.yaml nodes: ids, steps,
-    every file, params, order), with its deliverables and image; the native workflow is the reference."""
+    every file, params, order), with its deliverables; the native workflow is the reference."""
     import cwl_pegasus as CP
     d, spec, ident = ref(which)
     ran = yaml.safe_load((d / "pegasus-ir.yaml").read_text())
-    built = pegasus_built(d, spec, ident["pegasus"]["name"], ident["pegasus"]["image"])
+    built = pegasus_built(d, spec, ident["pegasus"]["name"])
     assert built["jobs"] == ran["nodes"]
     assert built["deliverables"] == ran["outputs"]
-    assert {t["image"] for t in CP.metadata(built["workflow"])["transformations"].values()} == {ran["defaults"]["image"]}
+    # step 10: no run-wide image any more; each step runs in its own image (curate.images)
+    assert set(CP.metadata(built["workflow"])["images"]["steps"]) == set(CP.metadata(built["workflow"])["transformations"])
     assert built["workflow"]["name"] == ran["name"] and len(ran["nodes"]) == {"weather": 5, "mapreduce": 11}[which]
     assert CP.dump(built["workflow"]) == (d / "pegasus-workflow.yml").read_text()
 
@@ -132,7 +133,7 @@ def fingerprint(which: str, tmp: str) -> dict:
     draft = spec_cwl.write(built, tmp / "draft")
     pub = ids.publish(draft, ident["workflow_name"], tmp / "project", ident["version"], ids.tree_hash(draft))
     bundle = CF.write(faasr_built(d, spec), tmp / "bundle")
-    peg = pegasus_built(d, spec, ident["pegasus"]["name"], ident["pegasus"]["image"])
+    peg = pegasus_built(d, spec, ident["pegasus"]["name"])
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
     return {"workflow.yml": sha((Path(pub["dir"]) / "workflow.yml").read_bytes()),
             "content_hash": pub["content_hash"], "version_hash": pub["version_hash"],
@@ -170,7 +171,7 @@ def test_weather_v1_is_refused_at_deploy_and_mapreduce_is_not():
     assert all(p.name is None for s in X.load_workflow(d / "version").steps.values() for p in s.op_outputs.values())
     s = {"version_dir": str(d / "version"), "spec": spec}
     for build in (lambda: X.load_workflow(d / "version", deploy=True), lambda: X.faasr_built(s, None),
-                  lambda: X.pegasus_built(s, None, ident["pegasus"]["name"], ident["pegasus"]["image"])):
+                  lambda: X.pegasus_built(s, None, ident["pegasus"]["name"])):
         with pytest.raises(X.ExecutionError) as e:
             build()
         msg = str(e.value)

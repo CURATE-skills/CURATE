@@ -323,7 +323,7 @@ def test_the_real_versions_redeploy_by_workflow_from_their_old_location(tmp_path
     # Pegasus: a second run of the same version builds the jobs that ran
     code, out = call(S, ["start", "--at", "deploy", "--workflow", wid, "--project-dir", str(project)], capsys)
     s = state(out["run"])
-    built = X.pegasus_built(s, out["run"], ident["pegasus"]["name"], ident["pegasus"]["image"])
+    built = X.pegasus_built(s, out["run"], ident["pegasus"]["name"])
     import yaml
     assert built["jobs"] == yaml.safe_load((REAL / which / "pegasus-ir.yaml").read_text())["nodes"]
     # the session in .curate/runs/ that approved it, and a run of it, also name the version

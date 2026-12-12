@@ -420,7 +420,7 @@ def test_show_returns_a_short_question_options_and_the_marker(make_run, capsys, 
                               3: ["Approve", "Show the full code", "Stop here"],
                               4: ["Approve & deploy to FaaSr (cloud)",
                                   "Approve & run on Pegasus (this machine · 1 image from python:3.12-slim)",
-                                  "Approve & run on Pegasus with a different image…", "Approve, no deploy"]}[gate]
+                                  "Approve, no deploy", "Stop here"]}[gate]
 
 
 def test_gate1_shows_each_rank_once(make_run, capsys):
@@ -491,8 +491,8 @@ def test_deploy_stage_asks_before_every_step_and_never_touches_credentials():
     flat = " ".join(emit_md.split())
     assert "**Approve & deploy to FaaSr (cloud)**" in flat and "--deploy yes" in flat and "--deploy no" in flat
     assert "--deploy pegasus" in flat and "Use the options exactly as returned" in flat
-    assert "**Approve & run on Pegasus with a different image…**" in flat and "spec.py pegasus-image" in flat
-    assert "--deploy pegasus --image" in flat and "the settings file is never changed" in flat
+    assert "different image" not in flat and "pegasus-image" not in flat and "--image" not in flat
+    assert "There is no image choice here" in flat and "**Stop here**" in flat
     assert 'the user typed "stop"' in flat
 
 

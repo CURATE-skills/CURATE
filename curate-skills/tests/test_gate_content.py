@@ -365,7 +365,7 @@ def test_gate4_for_plain_steps_shows_both_targets_and_the_unchanged_function_fil
     emit.main(["bundle", "--session", str(run)])
     capsys.readouterr()
     md = show(run, 4, capsys)["markdown"]
-    assert re.search(r"\*\*Pegasus\*\* on this machine: `mapreduce-word-count[^`]*`, 11 jobs, image ", md), md
+    assert re.search(r"\*\*Pegasus\*\* on this machine: `mapreduce-word-count[^`]*`, 11 jobs, runtime docker", md), md
     new = re.search(r"deploys as `([^`]+)`", md).group(1)
     full = (run / "review" / "gate4.md").read_text()
     for step in ("generate_text", "split", "map", "shuffle", "reduce"):

@@ -1,12 +1,10 @@
 pegasus: 5.0.4
 name: mapreduce-1124-2206
 metadata:
-  curate.transformations: '{"generate_text": {"image": "docker:///python:3.12-slim",
-    "resources": {"cpus": 1, "memory_mb": 2048}}, "split": {"image": "docker:///python:3.12-slim",
-    "resources": {"cpus": 1, "memory_mb": 2048}}, "map": {"image": "docker:///python:3.12-slim",
-    "resources": {"cpus": 1, "memory_mb": 2048}}, "shuffle": {"image": "docker:///python:3.12-slim",
-    "resources": {"cpus": 1, "memory_mb": 2048}}, "reduce": {"image": "docker:///python:3.12-slim",
-    "resources": {"cpus": 1, "memory_mb": 2048}}}'
+  curate.transformations: '{"generate_text": {"resources": {"cpus": 1, "memory_mb":
+    2048}}, "split": {"resources": {"cpus": 1, "memory_mb": 2048}}, "map": {"resources":
+    {"cpus": 1, "memory_mb": 2048}}, "shuffle": {"resources": {"cpus": 1, "memory_mb":
+    2048}}, "reduce": {"resources": {"cpus": 1, "memory_mb": 2048}}}'
   curate.replicas: '{"code__generate_text__generate_text.py": "functions/generate_text.py",
     "code__split__split.py": "functions/split.py", "code__map__map.py": "functions/map.py",
     "code__shuffle__shuffle.py": "functions/shuffle.py", "code__reduce__reduce.py":
