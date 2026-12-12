@@ -37,9 +37,13 @@ from there.
   array (see "Fan-out" below).
 - `scatter` with `scatterMethod` `dotproduct`, `nested_crossproduct` or `flat_crossproduct`,
   with `ScatterFeatureRequirement`.
-- `DockerRequirement` (`dockerPull` only) in the workflow's `hints` (the default image) or a
-  step's `hints` (that step's image).
-- `SoftwareRequirement` (`packages`): informational; the packages must already be in the image.
+- `DockerRequirement` (`dockerPull` only) in the workflow's `hints`: the **base image**, chosen at
+  Gate 2 (default `python:3.13-slim`) and always written; a public registry image with a fixed
+  tag. A version without it reads as `python:3.13-slim`. A step's own `DockerRequirement` is
+  valid CWL, but the Pegasus builder refuses it (per-step images are not supported).
+- `SoftwareRequirement` (`packages`): plain pip names only (no `version`, extras or URLs). For
+  Pegasus, steps with the same packages share one image built from the base with those packages
+  installed (`curate.images`, below).
 - `ResourceRequirement` (`coresMin`, `ramMin`).
 - `default` on workflow inputs and on step `in:` entries (fixed parameters such as `max_rank`).
 - `label`, `doc`.
@@ -236,9 +240,12 @@ After Gate 4 picks a target, its builder reads `workflow.yml` (and the run's `in
   `inputs/`. Each job runs its step's function through `curate_ir/runner/curate_run.py`
   (`--code`, `--entrypoint`, one flag per file, `--params-json`); its `uses` list the code, the
   input and the output files, and the deliverables are staged out. The file holds no host path:
-  what the host needs from the build (each step's image and resources, each replica's path in the
-  folder, the deliverables and where they go) is in the workflow's `metadata` as `curate.*`
-  JSON. The `x-pegasus` block (who wrote it and when) is left out, and `uses` and dependencies
+  what the host needs from the build (each step's resources, each replica's path in the folder,
+  the deliverables and where they go, and `curate.images`: the base, the step → image hash map and
+  each image's packages, with one `images/<hash>/Dockerfile` per image beside it) is in the
+  workflow's `metadata` as `curate.*` JSON. At launch, `pegasus_backend.py image` builds or
+  reuses each image as `~/curate-images/<hash>.tar` on the host, and each transformation's
+  container points to its own tar. The `x-pegasus` block (who wrote it and when) is left out, and `uses` and dependencies
   are written in a fixed order (Pegasus.api keeps them in sets), so the same workflow gives the
   same bytes. On the host, `curate_ir/backends/pegasus_backend.py` writes only that host's
   catalogs (`sites.yml`, `replicas.yml`, `transformations.yml`) and `pegasus.properties`, then
@@ -293,14 +300,15 @@ never writes CWL.
 | edge with no file between its steps | `curate:after` |
 | conditional edge | `curate:run_if` (one per step) |
 | node `secrets` | `curate:secrets` (names, sorted) |
-| node dependencies | `SoftwareRequirement` (informational) |
-| image, resources | workflow `hints`: `DockerRequirement` and `ResourceRequirement` (`coresMin: 1`, `ramMin: 2048`) |
+| node dependencies | `SoftwareRequirement` (plain pip names; installed into the step's image on Pegasus) |
+| `base_image` (default `python:3.13-slim`; specs from before it: `python:3.12-slim`), resources | workflow `hints`: `DockerRequirement` and `ResourceRequirement` (`coresMin: 1`, `ramMin: 2048`) |
 
 ## Example: weather (4 steps)
 
 Fan-out over three variables, a gather as a folder, a gather as a list, `curate:deliver_as`
 on a `File[]` output, and a per-step image. (`summarize_winter` is added to the catalog's
-three-step weather workflow for the example.)
+three-step weather workflow for the example. The per-step image shows the CWL form only: the
+Pegasus builder refuses it, and CURATE never writes one.)
 
 <!-- example: curate-skills/curate_ir/cwl/examples/weather/workflow.yml -->
 ```yaml
