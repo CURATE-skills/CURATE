@@ -130,7 +130,8 @@
    "metadata": {
     "curate.transformations": "{\"m\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"g\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}}",
     "curate.replicas": "{\"code__m__m.py\": \"functions/m.py\", \"code__g__g.py\": \"functions/g.py\"}",
-    "curate.deliverables": "[{\"file\": \"g__res__res.json\", \"deliver_as\": \"res.json\"}, {\"file\": \"m__o__1__a__o_1_a\", \"deliver_as\": \"all/a/1.txt\"}, {\"file\": \"m__o__1__b__o_1_b\", \"deliver_as\": \"all/b/1.txt\"}, {\"file\": \"m__o__2__a__o_2_a\", \"deliver_as\": \"all/a/2.txt\"}, {\"file\": \"m__o__2__b__o_2_b\", \"deliver_as\": \"all/b/2.txt\"}]"
+    "curate.deliverables": "[{\"file\": \"g__res__res.json\", \"deliver_as\": \"res.json\"}, {\"file\": \"m__o__1__a__o_1_a\", \"deliver_as\": \"all/a/1.txt\"}, {\"file\": \"m__o__1__b__o_1_b\", \"deliver_as\": \"all/b/1.txt\"}, {\"file\": \"m__o__2__a__o_2_a\", \"deliver_as\": \"all/a/2.txt\"}, {\"file\": \"m__o__2__b__o_2_b\", \"deliver_as\": \"all/b/2.txt\"}]",
+    "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"g\": \"bbfcafd91c4e\", \"m\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"
    },
    "jobs": [
     {

@@ -17,6 +17,9 @@ metadata:
     "deliver_as": "results/word_total_3.json"}, {"file": "reduce__output1__4__word_total_4.json",
     "deliver_as": "results/word_total_4.json"}, {"file": "reduce__output1__5__word_total_5.json",
     "deliver_as": "results/word_total_5.json"}]'
+  curate.images: '{"template": "1", "base": "python:3.12-slim", "steps": {"generate_text":
+    "bbfcafd91c4e", "map": "bbfcafd91c4e", "reduce": "bbfcafd91c4e", "shuffle": "bbfcafd91c4e",
+    "split": "bbfcafd91c4e"}, "images": {"bbfcafd91c4e": {"packages": []}}}'
 jobs:
 - type: job
   name: generate_text

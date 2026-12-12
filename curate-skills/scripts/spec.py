@@ -2766,6 +2766,9 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
                 out.append("  kept (not regenerated)")
             if n.name in kept_warn:
                 out.append(f"  ! {kept_warn[n.name]}")
+            bad = _step_images().bad_names(n.dependencies)
+            if bad:
+                out.append(f"  ! {_step_images().refusal(n.name, [repr(b) for b in bad])}; ask for a change")
             for f in m.get("empty_external_inputs") or []:
                 out.append(f"  ! ran on an EMPTY stand-in for external input {f}; provide a real file")
             if m.get("status") in ("failed", "reused_failed", "external_only") and m.get("last_output_tail"):
@@ -3045,6 +3048,11 @@ def gate_marker(s: dict, gate: int) -> str:
 
 
 BUNDLE_SKIP = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|\._[^/]*|__pycache__(/.*)?)$")
+
+
+def _step_images():
+    import step_images
+    return step_images
 
 
 def base_label(spec: WorkflowSpec) -> str:

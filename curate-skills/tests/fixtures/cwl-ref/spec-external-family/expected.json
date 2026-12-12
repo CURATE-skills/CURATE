@@ -280,7 +280,8 @@
    "metadata": {
     "curate.transformations": "{\"m\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"all3\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"g\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"g3\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
     "curate.replicas": "{\"cfg.json\": \"inputs/cfg.json\", \"data_1.csv\": \"inputs/data_1.csv\", \"data_2.csv\": \"inputs/data_2.csv\", \"data_3.csv\": \"inputs/data_3.csv\", \"code__m__m.py\": \"functions/m.py\", \"code__all3__all3.py\": \"functions/all3.py\", \"code__g__g.py\": \"functions/g.py\", \"code__g3__g3.py\": \"functions/g3.py\"}",
-    "curate.deliverables": "[{\"file\": \"g__output1__sum.json\", \"deliver_as\": \"results/sum.json\"}, {\"file\": \"g3__output1__1__z_1.json\", \"deliver_as\": \"results/z_1.json\"}, {\"file\": \"g3__output1__2__z_2.json\", \"deliver_as\": \"results/z_2.json\"}, {\"file\": \"g3__output1__3__z_3.json\", \"deliver_as\": \"results/z_3.json\"}]"
+    "curate.deliverables": "[{\"file\": \"g__output1__sum.json\", \"deliver_as\": \"results/sum.json\"}, {\"file\": \"g3__output1__1__z_1.json\", \"deliver_as\": \"results/z_1.json\"}, {\"file\": \"g3__output1__2__z_2.json\", \"deliver_as\": \"results/z_2.json\"}, {\"file\": \"g3__output1__3__z_3.json\", \"deliver_as\": \"results/z_3.json\"}]",
+    "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"all3\": \"bbfcafd91c4e\", \"g\": \"bbfcafd91c4e\", \"g3\": \"bbfcafd91c4e\", \"m\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"
    },
    "jobs": [
     {

@@ -83,7 +83,19 @@ def test_generate_is_told_the_base(make_run, tmp_path, capsys):
     code, out = call(scratch, ["build", "--session", str(run)], capsys)
     assert code == 0, out
     md = (run / "functions" / "work" / "spec.md").read_text()
-    assert "Functions run on python:3.12-slim; declare only pip packages." in md
+    assert ("Functions run on python:3.12-slim; declare only pip packages, as plain names (no versions, extras "
+            "or URLs).") in md
+
+
+def gate3_with_deps(make_run, tmp_path, capsys, deps_txt):
+    """A built run whose `work` step has code and the given deps.txt (not harvested yet)."""
+    run = make_run(spec=spec_with_sources(tmp_path))
+    code, out = call(scratch, ["build", "--session", str(run)], capsys)
+    assert code == 0, out
+    d = run / "functions" / "work"
+    (d / "work.py").write_text("def main(inputs, outputs, params):\n    pass\n")
+    (d / "work.deps.txt").write_text(deps_txt)
+    return run
 
 
 # ── emit and versions ──

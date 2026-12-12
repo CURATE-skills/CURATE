@@ -27,6 +27,9 @@ metadata, all of it host-independent:
   curate.transformations  {step: {"image", "resources"}}   one transformation per step
   curate.replicas         {lfn: path in this folder}       code files and workflow input files
   curate.deliverables     [{"file", "deliver_as"}]          what collect copies to deliver/
+  curate.images           {"template", "base", "steps": {step: hash}, "images": {hash: {"packages"}}}
+                          one image per package set (scripts/step_images.py); its Dockerfile is
+                          images/<hash>/Dockerfile in the folder
 The file has no x-pegasus block (who wrote it, and when), so the same workflow gives the same bytes.
 """
 from __future__ import annotations
@@ -83,8 +86,20 @@ def build(wf, name: str, image: str | None = None) -> dict:
     source}, "needed": [files with no local source], "warnings"}. Raises BuildError."""
     from cwl.expand_cwl import expand_cwl
 
+    from cwl.base import check_base, workflow_base
+    import step_images
+
     problems, warnings = [], []
+    base, why = check_base(workflow_base(wf))
+    if why:
+        problems.append(f"the workflow's DockerRequirement: {why}")
     for sid, s in wf.steps.items():
+        if s.image:
+            problems.append(f"step {sid} has its own DockerRequirement ({s.image}): per-step images are not "
+                            "supported; every step runs on the workflow's base image")
+        bad = step_images.requirement_entries(s.hint("SoftwareRequirement"))
+        if bad:
+            problems.append(step_images.refusal(sid, bad))
         if s.run_if:
             problems.append(f"step {sid} runs only if {s.run_if['step']} returns {s.run_if['result']} "
                             "(curate:run_if): Pegasus runs a fixed DAG in which every step runs, so it cannot "
@@ -96,6 +111,7 @@ def build(wf, name: str, image: str | None = None) -> dict:
                             f"{used}; nothing is installed at run time")
     if problems:
         raise BuildError(problems)
+    images = step_images.plan(base, {sid: s.packages for sid, s in wf.steps.items()})
     exp = expand_cwl(wf)
     defaults = dict(exp["defaults"])
     if image:
@@ -118,13 +134,14 @@ def build(wf, name: str, image: str | None = None) -> dict:
             "image": n.get("image") or defaults["image"],
             "resources": {**(defaults.get("resources") or {}), **(n.get("resources") or {})}})
     deliverables = [{"file": o["file"], "deliver_as": o.get("deliver_as", o["file"])} for o in exp["outputs"]]
-    workflow = native(name, exp["nodes"], {o["file"] for o in deliverables}, transformations, replicas, deliverables)
+    workflow = native(name, exp["nodes"], {o["file"] for o in deliverables}, transformations, replicas, deliverables,
+                      step_images.metadata(images))
     return {"workflow": workflow, "jobs": exp["nodes"], "deliverables": deliverables, "functions": functions,
-            "copy": copy, "needed": sorted(needed), "warnings": warnings}
+            "copy": copy, "needed": sorted(needed), "warnings": warnings, "images": images}
 
 
 def native(name: str, jobs: list[dict], staged: set[str], transformations: dict, replicas: dict,
-           deliverables: list[dict]) -> dict:
+           deliverables: list[dict], images: dict) -> dict:
     """The Pegasus abstract workflow (Pegasus.api), as a dict without its x-pegasus block."""
     import yaml
     from Pegasus.api import File, Job, Namespace, Workflow
@@ -153,7 +170,8 @@ def native(name: str, jobs: list[dict], staged: set[str], transformations: dict,
             wf.add_dependency(by_id[n["id"]], parents=[by_id[a] for a in n["after"]])
     wf.add_metadata(**{META + "transformations": json.dumps(transformations),
                        META + "replicas": json.dumps(replicas),
-                       META + "deliverables": json.dumps(deliverables)})
+                       META + "deliverables": json.dumps(deliverables),
+                       META + "images": json.dumps(images)})
     buf = io.StringIO()
     wf.write(buf)
     doc = yaml.safe_load(buf.getvalue())
@@ -186,7 +204,8 @@ def dump(doc: dict) -> str:
 
 
 def write_folder(out, built: dict) -> Path:
-    """A NEW folder: workflow.yml, functions/, inputs/ (an existing folder is never overwritten)."""
+    """A NEW folder: workflow.yml, functions/, inputs/ and images/<hash>/Dockerfile (an existing folder
+    is never overwritten)."""
     out = Path(out)
     if out.exists():
         raise FileExistsError(f"{out} already exists; nothing was written")
@@ -196,6 +215,9 @@ def write_folder(out, built: dict) -> Path:
         (out / rel).write_text(text)
     for f, src in built["copy"].items():
         shutil.copyfile(src, out / "inputs" / f)
+    for h, image in built["images"]["images"].items():  # once per distinct package set
+        (out / "images" / h).mkdir(parents=True)
+        (out / "images" / h / "Dockerfile").write_text(image["dockerfile"])
     (out / "workflow.yml").write_text(dump(built["workflow"]))
     return out
 
@@ -229,6 +251,13 @@ def validate_folder(out) -> dict:
     for d in md.get("deliverables") or []:
         if d["file"] not in written:
             errors.append(f"deliverable {d['file']} is written by no job")
+    imgs = md.get("images") or {}
+    for t in md.get("transformations") or {}:
+        h = (imgs.get("steps") or {}).get(t)
+        if not h:
+            errors.append(f"step {t} has no image in curate.images")
+        elif not (out / "images" / h / "Dockerfile").is_file():
+            errors.append(f"step {t}: images/{h}/Dockerfile is not in the folder")
     return {"errors": errors, "warnings": [], "jobs": len(jobs)}
 
 
