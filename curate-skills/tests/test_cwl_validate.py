@@ -244,7 +244,6 @@ STRUCTURAL = [
      ["belongs in a step's hints"]),
     ("deliver_as as step hint", lambda d: d["steps"]["use"]["hints"].update({"curate:deliver_as": {"x": 1}}),
      ["curate:deliver_as is not a step extension"]),
-    ("no image", lambda d: d.pop("hints"), ["step make: no image"]),
     ("docker build", lambda d: d["hints"].update(DockerRequirement={"dockerPull": "x", "dockerFile": "y"}), ["takes only dockerPull"]),
     ("resource keys", lambda d: d["steps"]["use"]["hints"].update(ResourceRequirement={"coresMax": 4}), ["coresMin and ramMin"]),
     ("directory output", lambda d: d["steps"]["use"]["run"]["outputs"].update(output1="Directory"),
@@ -308,6 +307,25 @@ STRUCTURAL = [
 @pytest.mark.parametrize("name,fn,parts", STRUCTURAL, ids=[r[0] for r in STRUCTURAL])
 def test_structural_refusals(tmp_path, name, fn, parts):
     assert_error(errors_of(tmp_path, mutate(fn)), *parts)
+
+
+def test_a_workflow_without_a_docker_requirement_is_read_as_the_fixed_base(tmp_path):
+    """Step 10: a version with no DockerRequirement is valid and runs on base.MISSING_FIELD_BASE,
+    python:3.13-slim, a constant (not whatever the Gate 2 default is now)."""
+    from cwl import base as B
+    from cwl.expand_cwl import expand_cwl
+    doc = base()
+    doc.pop("hints")
+    wf, errors, _ = validate(*write(tmp_path, doc))
+    assert errors == [] and wf.image is None
+    assert B.workflow_base(wf) == B.MISSING_FIELD_BASE == "python:3.13-slim"
+    assert expand_cwl(wf)["defaults"]["image"] == "docker:///python:3.13-slim"
+
+
+def test_a_version_reads_the_base_it_declares(tmp_path):
+    from cwl import base as B
+    wf, errors, _ = validate(*write(tmp_path, base()))
+    assert errors == [] and B.workflow_base(wf) == "python:3.12-slim"  # what an old version says
 
 
 def test_faasr_code_is_refused(tmp_path):

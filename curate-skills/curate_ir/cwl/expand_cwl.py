@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cwl.base import workflow_base  # noqa: E402
 from cwl.load import NO_VALUE, Workflow  # noqa: E402
 
 PLACEHOLDER = re.compile(r"\{([A-Za-z0-9_]+)\}")
@@ -227,8 +228,7 @@ def expand_cwl(wf: Workflow) -> dict:
 
     exp = {"name": wf.label or wf.path.stem, "description": wf.doc or "",
            "defaults": {}, "inputs": inputs_list, "outputs": outputs, "nodes": nodes, "_base": str(wf.base)}
-    if wf.image:
-        exp["defaults"]["image"] = _image(wf.image)
+    exp["defaults"]["image"] = _image(workflow_base(wf))  # no DockerRequirement: base.MISSING_FIELD_BASE
     if wf.resources:
         exp["defaults"]["resources"] = _resources(wf.resources)
     return exp

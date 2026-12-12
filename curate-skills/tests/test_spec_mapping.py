@@ -246,9 +246,9 @@ def test_a_file_that_would_land_in_a_folder_input_is_refused():
 
 
 def test_packages_warn_only():
-    built = spec_cwl.build(spec_of([node("a", NOTHING, outputs=["o.txt"], dependencies=["numpy", "json"])]),
-                           image="docker:///me/img:1")
-    assert built["warnings"] == ["step a imports numpy: these must already be in the image docker:///me/img:1; "
+    spec = spec_of([node("a", NOTHING, outputs=["o.txt"], dependencies=["numpy", "json"])])
+    built = spec_cwl.build(spec.model_copy(update={"base_image": "me/img:1"}))
+    assert built["warnings"] == ["step a imports numpy: these must already be in the image me/img:1; "
                                  "nothing is installed at run time"]
     assert built["workflow"]["steps"]["a"]["hints"]["SoftwareRequirement"] == {"packages": [{"package": "numpy"}]}
 

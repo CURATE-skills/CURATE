@@ -43,6 +43,8 @@ import sys
 from pathlib import Path
 
 import plain_contract as PC
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
+from cwl import base as BASE  # noqa: E402
 from curate_models import FunctionSpec, WorkflowSpec, clean_dependencies
 import runstate
 from runstate import node_basis
@@ -311,6 +313,7 @@ def node_spec_md(session: Path, spec: FunctionSpec, wf: WorkflowSpec, feedback: 
                          for d in wf.data_flow if d.from_node == spec.name) \
         or "  (none — this is a sink node, write final outputs)"
     deps = ", ".join(spec.dependencies) if spec.dependencies else "none"
+    base = wf.base_image or BASE.PRE_FIELD_SPEC_BASE
     date_block = date_ranges_md(spec, wf)
     secrets_block = "\n".join(f'  - {s}   →   read with os.environ["{s}"]'
                               for s in spec.secrets) or "  (none)"
@@ -447,6 +450,7 @@ Your folder (the only place you may write): `{me}`
 {date_block}{rank_block}
 ## PyPI Dependencies (third-party packages only — NOT stdlib, NOT any workflow system)
 {deps}
+Functions run on {base}; declare only pip packages.
 Write the packages your code imports, one per line, to `{me}/{spec.name}.deps.txt`
 (empty file if none; prefer headless variants such as opencv-python-headless).
 

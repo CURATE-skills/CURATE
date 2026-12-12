@@ -280,7 +280,6 @@ def check(wf: Workflow) -> tuple[list[str], list[str]]:
         standard_hint(h, "workflow")
 
     # per-step checks that need no shapes
-    image = wf.image
     for sid, s in steps.items():
         where = f"step {sid}"
         for h in s.hints:
@@ -311,9 +310,6 @@ def check(wf: Workflow) -> tuple[list[str], list[str]]:
                     warnings.append(f"{where}: {code} installs packages at run time; put them in the image")
                 for m in ABS_PATH.finditer(src):
                     warnings.append(f"{where}: hard-coded absolute path in {code}: {m.group(2)}")
-        if not (s.image or image):
-            errors.append(f"{where}: no image: add a DockerRequirement (dockerPull) to the workflow's or "
-                          "the step's hints")
         after = s.hint("curate:after")
         if after is not None and not (isinstance(after.get("steps"), list)
                                       and all(isinstance(x, str) for x in after["steps"])):

@@ -42,11 +42,10 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parent / "curate_ir"))
-import envfile  # noqa: E402
 import plain_contract as PC  # noqa: E402
+from cwl import base as BASE  # noqa: E402
 from curate_models import WorkflowSpec, clean_dependencies  # noqa: E402
 
-DEFAULT_IMAGE = envfile.DEFAULT_PEGASUS_IMAGE
 DEFAULT_RESOURCES = {"coresMin": 1, "ramMin": 2048}
 RANK = "{rank}"
 NODE_ID = re.compile(r"^[a-z0-9_]+$")
@@ -74,8 +73,10 @@ def _id(name: str, taken: set) -> str:
     return out
 
 
-def _image(url: str) -> str:
-    return url[len("docker:///"):] if url.startswith("docker:///") else url
+def base_of(spec: WorkflowSpec) -> str:
+    """The base image emit writes (dockerPull): the spec's, chosen at Gate 2; a spec from before the
+    field was emitted with base.PRE_FIELD_SPEC_BASE, so it still builds the version it approved."""
+    return spec.base_image or BASE.PRE_FIELD_SPEC_BASE
 
 
 def _check(spec: WorkflowSpec, image: str) -> tuple[list[str], list[str]]:
@@ -101,11 +102,12 @@ def _check(spec: WorkflowSpec, image: str) -> tuple[list[str], list[str]]:
     return problems, warnings
 
 
-def build(spec: WorkflowSpec, image: str = DEFAULT_IMAGE) -> dict:
+def build(spec: WorkflowSpec) -> dict:
     """{"workflow": CWL dict, "inputs": inputs-file dict, "functions": {code path: code}, "warnings"}.
     Raises BuildError."""
     from cwl import NS
 
+    image = base_of(spec)
     problems, warnings = _check(spec, image)
     nodes = spec.nodes
     by_name = {n.name: n for n in nodes}
@@ -251,7 +253,7 @@ def build(spec: WorkflowSpec, image: str = DEFAULT_IMAGE) -> dict:
         requirements["MultipleInputFeatureRequirement"] = {}
     if requirements:
         doc["requirements"] = requirements
-    doc["hints"] = {"DockerRequirement": {"dockerPull": _image(image)}, "ResourceRequirement": dict(DEFAULT_RESOURCES)}
+    doc["hints"] = {"DockerRequirement": {"dockerPull": image}, "ResourceRequirement": dict(DEFAULT_RESOURCES)}
     doc.update(inputs=wf_inputs, outputs=wf_outputs, steps=steps)
 
     # conditional edges: curate:run_if (one condition per step), which implies the order

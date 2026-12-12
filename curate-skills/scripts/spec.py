@@ -60,7 +60,9 @@ from typing import Optional
 
 from pydantic import ValidationError
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
 import catalog as catalog_mod
+from cwl import base as BASE  # noqa: E402  (the workflow's base image)
 from curate_models import (
     ContextFile,
     DataFlowEdge,
@@ -622,11 +624,16 @@ def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
         date_ranges = [DateRange(**{k: v for k, v in r.items() if k in DateRange.model_fields}) for r in ranges]
     except ValidationError as e:
         raise InputError(f"a date range is not valid: {e}") from e
+    base_image = None
+    if data.get("base_image") not in (None, ""):
+        base_image, why = BASE.check_base(data["base_image"])
+        if why:
+            raise InputError(f"{why}. Leave base_image out to use the default ({BASE.DEFAULT_BASE}).")
     return WorkflowSpec(
         name=data.get("name", "workflow"), description=data.get("description", ""),
         nodes=nodes, edges=edges, data_flow=data_flow, assumptions=results,
         presentation_assumptions=presentation,
-        date_ranges=date_ranges, resolved_on=data.get("resolved_on") or None,
+        date_ranges=date_ranges, resolved_on=data.get("resolved_on") or None, base_image=base_image,
         entry=data.get("entry") or nodes[0].name,
         folder=data.get("folder", "workflow_data"),
         compute_target=data.get("compute_target", "GH"),
@@ -1050,6 +1057,8 @@ def cmd_merge_resolved(args) -> dict:
     spec = prune_transitive_edges(ensure_reachable(merge_resolved(resolved, enriched.nodes), log), log)
     if not _iso_date(spec.resolved_on):  # the reference date the ranges were read against
         spec = spec.model_copy(update={"resolved_on": _dt.date.today().isoformat()})
+    if not spec.base_image:  # the sketch named none: the default, written out (emit always writes it)
+        spec = spec.model_copy(update={"base_image": BASE.DEFAULT_BASE})
     s["spec"] = dump(spec)
     s["spec_basis"] = spec_hash(s["enriched_spec"])
     s["repairs"] = (s.get("repairs") or []) + log
@@ -2737,7 +2746,7 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
             out += ["", "Check:"] + [f"- **{p['severity']}**: {p['message']}" for p in problems]
         out += ["", "### Assumptions", "",
                 "Readings of the sketch the design relies on (to change one, ask for it as a change):"]
-        out += date_range_lines(spec) + (assumption_lines(spec) or ["- none"])
+        out += base_image_lines(spec) + date_range_lines(spec) + (assumption_lines(spec) or ["- none"])
         return "\n".join(out)
     if gate == 3:
         mga = s.get("mga") or {}
@@ -3036,6 +3045,19 @@ def gate_marker(s: dict, gate: int) -> str:
 
 
 BUNDLE_SKIP = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|\._[^/]*|__pycache__(/.*)?)$")
+
+
+def base_label(spec: WorkflowSpec) -> str:
+    """"python:3.13-slim (default)", or the base as named; a spec from before the field: the base
+    it was emitted with."""
+    base = spec.base_image or BASE.PRE_FIELD_SPEC_BASE
+    return base + (" (default)" if base == BASE.DEFAULT_BASE else "")
+
+
+def base_image_lines(spec: WorkflowSpec) -> list[str]:
+    """Gate 2: the base image, first among the assumptions (changing it is a change request)."""
+    return ["", f"**Base image:** {base_label(spec)}: every function runs on it, with only the pip packages "
+                "listed for it installed on top"]
 
 
 def date_range_lines(spec: WorkflowSpec) -> list[str]:

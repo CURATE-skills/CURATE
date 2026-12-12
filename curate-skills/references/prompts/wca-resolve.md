@@ -45,6 +45,7 @@ Produce a complete WorkflowSpec JSON:
     {"from_node": "fn_a", "to_node": "fn_b", "file": "concrete_filename.csv", "format": "csv", "folder": "workflow_folder_name"}
   ],
   "resolved_on": "{today}",
+  "base_image": "python:3.13-slim",
   "date_ranges": [
     {"name": "winter", "start": "2024-12-01", "end": "2025-02-28", "nodes": ["download_station", "summarize_winter"],
      "source": "GHCN-Daily station USC00351862", "phrase": "this winter"}
@@ -71,6 +72,14 @@ late, so for "this winter" or "this year" prefer the most recent COMPLETE period
 so in the assumption line. `[]` if no step uses dated data. Write each range into the affected
 nodes' descriptions too, and state there that the step raises if a range has no observed values,
 naming the range and the first and last dates in the data (never an empty or all-missing result).
+
+Base image (`base_image`; the user sees it first among the assumptions at Gate 2): the image every
+function runs on, with only its own pip packages installed on top. If the request, a standing
+change request or a context file names one (e.g. "use python:3.12-slim", "run on
+rocker/r-ver"), write exactly that registry name, without `docker://`. Otherwise leave the field
+out: the default (python:3.13-slim) is used and shown as the default. Only public registry images
+with Python 3 and pip are supported; never write a file path, a `file://` address or a name with
+spaces. It is not an assumption line: do not repeat it in `assumptions`.
 
 Assumptions (informational; the user sees them at Gate 2 and changes one by an ordinary change
 request): list EVERY interpretation the design relies on that the user's request did not state
