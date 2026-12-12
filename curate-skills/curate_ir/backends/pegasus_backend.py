@@ -6,6 +6,7 @@
   python3 pegasus_backend.py status  FOLDER/workflow.yml --work DIR
   python3 pegasus_backend.py collect FOLDER/workflow.yml --work DIR
   python3 pegasus_backend.py run     FOLDER/workflow.yml --work DIR [--runtime ...] [--timeout-min 60]
+  python3 pegasus_backend.py image   FOLDER/workflow.yml [--where NAME] [--timeout 1800]
 
 FOLDER is what scripts/cwl_pegasus.py wrote: workflow.yml (Pegasus's own abstract workflow, with no
 host paths), functions/ and inputs/. `emit` writes only what needs this host's absolute paths, from
@@ -15,8 +16,9 @@ pegasus-plan and returns at once (DAGMan runs the workflow; nothing waits), reco
 DIR/submit.json with the Pegasus run folder. `status` reads DAGMan's exit line and jobstate.log
 (read-only). `collect`, once DAGMan has finished, copies the declared outputs to
 DIR/deliver/<deliver_as> and writes DIR/run-report.json. `run` is submit + wait + collect, for
-manual use. emit/submit need PYTHONPATH=$(pegasus-config --python); status/collect need only
-python3 + PyYAML.
+manual use. `image` builds the workflow's step images (curate.images) in ~/curate-images/ with
+Docker, or reuses them (pegasus_images.py). emit/submit need PYTHONPATH=$(pegasus-config --python);
+status/collect/image need only python3 + PyYAML.
 
 Site setup: local HTCondor pool, condorio data configuration (no shared filesystem), so the same
 workflow can target a remote/cloud pool by changing only the site catalog.
@@ -262,14 +264,24 @@ def run(wf, work, runtime, timeout_min):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["emit", "submit", "status", "collect", "run"])
+    ap.add_argument("cmd", choices=["emit", "submit", "status", "collect", "run", "image"])
     ap.add_argument("workflow", help="FOLDER/workflow.yml (scripts/cwl_pegasus.py)")
-    ap.add_argument("--work", required=True)
+    ap.add_argument("--work", help="the Pegasus work folder (all but image)")
     ap.add_argument("--runtime", choices=["docker", "singularity"], default="docker")
     ap.add_argument("--timeout-min", type=float, default=60, help="run only")
+    ap.add_argument("--where", help="image only: this host's name in messages (default: its hostname)")
+    ap.add_argument("--timeout", type=float, help="image only: seconds for all builds (default 1800)")
     a = ap.parse_args()
+    if a.cmd != "image" and not a.work:
+        ap.error(f"{a.cmd} needs --work")
     wf = load(a.workflow)
-    if a.cmd == "emit":
+    if a.cmd == "image":
+        sys.path.insert(0, str(HERE))
+        import pegasus_images
+        r = pegasus_images.build_all(wf, a.where, a.timeout or pegasus_images.DEFAULT_TIMEOUT)
+        print(json.dumps(r, indent=2))
+        sys.exit(0 if r["ok"] else 1)
+    elif a.cmd == "emit":
         print(emit(wf, a.work, a.runtime) / "pegasus.properties")
     elif a.cmd == "submit":
         print(json.dumps(submit(wf, a.work, a.runtime), indent=2))
