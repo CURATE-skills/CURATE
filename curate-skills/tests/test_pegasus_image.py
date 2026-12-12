@@ -110,7 +110,7 @@ def test_pegasus_image_command_is_read_only_and_shows_the_summary(source_run, ca
     assert (source_run / "state.json").read_text() == before
 
 
-def test_pegasus_image_summary_shows_package_warnings(source_run, capsys):  # noqa: F811
+def test_pegasus_image_summary_shows_the_step_images_not_a_package_warning(source_run, capsys):  # noqa: F811
     at_gate4(source_run)
     s = state(source_run)
     s["spec"]["nodes"][1]["dependencies"] = ["numpy"]
@@ -120,7 +120,9 @@ def test_pegasus_image_summary_shows_package_warnings(source_run, capsys):  # no
     runstate.save(source_run, s)
     out = ok(S, ["pegasus-image", "--session", str(source_run), "--image", "docker:///me/tools:2"], capsys)
     name = s["spec"]["nodes"][1]["name"]
-    assert f"- note: step {name} imports numpy: these must already be in the image docker:///me/tools:2" in out["summary"]
+    assert "must already be in the image" not in out["summary"] and name  # packages are installed now (step 10)
+    assert "- images: 2 images from python:" in out["summary"] and "missing ones are built on this machine at launch" \
+        in out["summary"]
 
 
 def test_approve_with_image_records_it_for_this_run_only(source_run, capsys, monkeypatch, tmp_path):  # noqa: F811

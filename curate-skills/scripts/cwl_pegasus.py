@@ -104,11 +104,6 @@ def build(wf, name: str, image: str | None = None) -> dict:
             problems.append(f"step {sid} runs only if {s.run_if['step']} returns {s.run_if['result']} "
                             "(curate:run_if): Pegasus runs a fixed DAG in which every step runs, so it cannot "
                             "honour the condition. Deploy to FaaSr instead.")
-        if s.packages:
-            used = image or (s.image and ("docker:///" + s.image if "://" not in s.image else s.image)) \
-                or (wf.image and ("docker:///" + wf.image if "://" not in wf.image else wf.image))
-            warnings.append(f"step {sid} imports {', '.join(s.packages)}: these must already be in the image "
-                            f"{used}; nothing is installed at run time")
     if problems:
         raise BuildError(problems)
     images = step_images.plan(base, {sid: s.packages for sid, s in wf.steps.items()})

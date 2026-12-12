@@ -17,6 +17,10 @@ run as the launching user, in ~/curate-images/ (the real path of that user's hom
   f. writes <hash>.Dockerfile, <hash>.freeze (pip freeze, plus the base image's digest) and
      <hash>.log, then docker save to a temporary file in the same folder, renamed into place last:
      the tar only ever exists complete, and it is what marks the image done
+  then, for every step on every launch (reused images too): its code is imported inside its image
+  (docker run --rm, the bundle's functions/ mounted read-only, the module loaded without calling
+  main), so an import its packages do not provide stops the launch before submit. A tag missing
+  from Docker (e.g. after a prune) is loaded back from the tar first (docker load -i).
   g. everything shares one deadline (--timeout, 1800 s); past it: "the build may still be running on
      <where>; it's safe to run launch again". The lock means one hash is never built twice at once.
 
@@ -87,6 +91,20 @@ for p in pkgs:
     else:
         out["imports"][p] = {"ok": False, "module": names[0], "error": "; ".join(errors)[-500:]}
 print("CURATE_CHECK " + json.dumps(out))
+"""
+
+
+# Run inside a step's image: load its code as a module (top-level imports run; main is not called).
+IMPORT_SCRIPT = r"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("curate_step", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+try:
+    spec.loader.exec_module(mod)
+except ModuleNotFoundError as e:
+    print("CURATE_MISSING " + (e.name or str(e)).split(".")[0], flush=True)
+    sys.exit(3)
+print("CURATE_IMPORTED", flush=True)
 """
 
 
@@ -270,6 +288,44 @@ def ensure(dl: Deadline, folder: Path, h: str, base: str, packages: list[str], s
         held.close()
 
 
+# ── every step: its code imports in its image ────────────────────────────────
+
+def ensure_tag(dl: Deadline, h: str) -> bool:
+    """curate-env:<hash> is in Docker; loaded from the tar if it is not (pruned). True if loaded."""
+    code, _, _ = docker(dl, "image", "inspect", TAG.format(h=h))
+    if code == 0:
+        return False
+    tar = images_root() / f"{h}.tar"
+    if not tar.is_file():
+        raise ImageError(f"image {h} is neither in Docker nor in {tar}; run launch again to build it")
+    code, out, err = docker(dl, "load", "-i", str(tar))
+    if code != 0:
+        raise ImageError(f"docker load -i {tar} failed on {dl.where}: {tail(err or out, 3)}")
+    return True
+
+
+def code_of(meta: dict, step: str) -> str | None:
+    """The step's code file in the folder (functions/<file>.py), from curate.replicas."""
+    return next((rel for lfn, rel in sorted((meta.get("replicas") or {}).items())
+                 if lfn.startswith(f"code__{step}__")), None)
+
+
+def check_step(dl: Deadline, folder: Path, meta: dict, step: str, h: str) -> None:
+    rel = code_of(meta, step)
+    if not rel:
+        raise ImageError(f"step {step} has no code file in curate.replicas")
+    functions = (folder / "functions").resolve()
+    code, out, err = docker(dl, "run", "--rm", "--network", "none",
+                            "-v", f"{functions}:/curate/functions:ro", "--entrypoint", "python3",
+                            TAG.format(h=h), "-c", IMPORT_SCRIPT, f"/curate/{rel}")
+    if code == 0 and "CURATE_IMPORTED" in out:
+        return
+    missing = next((l.split(" ", 1)[1].strip() for l in out.splitlines() if l.startswith("CURATE_MISSING ")), None)
+    if missing:
+        raise ImageError(f"step {step} imports {missing}, which isn't in its image; declare it and make a new version")
+    raise ImageError(f"step {step}: its code fails when imported in its image {h}:\n{tail(err or out)}")
+
+
 def build_all(wf: dict, where: str | None = None, timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Every image of the workflow (the backend's load() result), in hash order."""
     where = where or socket.gethostname().split(".")[0]
@@ -287,6 +343,17 @@ def build_all(wf: dict, where: str | None = None, timeout: float = DEFAULT_TIMEO
         packages = (meta["images"].get(h) or {}).get("packages") or []
         try:
             out["images"][h] = ensure(dl, folder, h, meta["base"], packages, by_hash[h])
+        except ImageError as e:
+            return {**out, "ok": False, "error": str(e), "failed": h}
+    out["steps"] = {}
+    for h in sorted(by_hash):
+        try:
+            if ensure_tag(dl, h):
+                out["images"][h]["loaded_from_tar"] = True
+            for step in by_hash[h]:
+                check_step(dl, folder, wf["_meta"], step, h)
+                out["steps"][step] = {"image_hash": h, "image_source": out["images"][h]["source"],
+                                      "base_image": meta["base"]}
         except ImageError as e:
             return {**out, "ok": False, "error": str(e), "failed": h}
     return out

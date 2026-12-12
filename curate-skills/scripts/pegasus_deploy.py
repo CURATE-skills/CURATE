@@ -17,7 +17,9 @@ preflight is read-only. Each step without --confirmed writes nothing and returns
            functions/; inputs/ with the files from --inputs) and checks it (cwl_pegasus.validate_folder).
   copy     CURATE_PEGASUS_HOST only: creates <host>:~/curate-runs/<run_id>/ and copies ir/ and
            the plugin's curate_ir/ into it.
-  launch   pegasus_backend.py submit, here or over ssh: plans and submits to HTCondor and returns
+  launch   pegasus_backend.py image, then submit, here or over ssh: builds the step images that
+           are missing from ~/curate-images/ and checks every step's code imports in its image
+           (stops before submit if not), then plans and submits to HTCondor and returns
            at once (DAGMan runs the workflow; nothing waits). Records the Pegasus run folder in
            state.pegasus.run_dir, so curate-monitor finds it after a logout or reboot, and moves
            the run to `monitor`.
@@ -60,6 +62,11 @@ STEP_DONE = {"prepare": "prepared", "copy": "copied", "launch": "launched"}
 STEP_WHAT = {"prepare": "write the Pegasus workflow folder (IR, functions, inputs) and validate it",
              "copy": "copy the workflow folder and CURATE's IR tools to the Pegasus host",
              "launch": "plan and submit the workflow to HTCondor (it then runs on its own)"}
+
+
+IMAGE_TIMEOUT = 1800  # seconds for every image build of one launch (pegasus_images.DEFAULT_TIMEOUT)
+RUNTIME_ONLY_DOCKER = ("CURATE_PEGASUS_RUNTIME is singularity, but step images are Docker images: only the Docker "
+                       "runtime is supported. Set CURATE_PEGASUS_RUNTIME=docker (or leave it unset).")
 
 
 class StepError(Exception):
@@ -220,8 +227,11 @@ def preflight(run: str, inputs_dir=None) -> dict:
     if not plan["ok"]:
         return {"ok": False, "problems": [f"cannot run on Pegasus: {p}" for p in plan["problems"]]}
     done, nxt = _done(s), _next(s, st)
+    if st["runtime"] != "docker":
+        problems.append(RUNTIME_ONLY_DOCKER)
     lines = [f"Pegasus run `{plan['name']}` on " + (f"`{st['host']}` (over ssh)" if st["host"] else "this machine")
-             + f": {plan['jobs']} jobs, image `{st['image']}` ({st['image_source']}), runtime {st['runtime']}"]
+             + f": {plan['jobs']} jobs, image `{st['image']}` ({st['image_source']}), runtime {st['runtime']}",
+             f"- {P.images_line(plan, st)}"]
     if "prepare" not in done:
         img = images.check_image(st["image"], st["runtime"], st["host"], runner=RUN)
         if not img["ok"]:
@@ -383,9 +393,36 @@ def _copy(run_p, s, st, lay, overwrite_own, inputs_dir) -> dict:
     return {"record": {"remote_dir": remote}, "message": f"copied to {host}:{remote}"}
 
 
+def _images(st: dict, lay: dict) -> dict:
+    """pegasus_backend.py image on the Pegasus host: every step image built or reused, and every step's
+    code imported in its image. Raises StepError (nothing is submitted)."""
+    host = st["host"]
+    shown = host or "this machine"
+    cmd = (f"python3 {q(lay['backend'])} image {q(lay['workflow_on_host'])} --where {q(shown)} "
+           f"--timeout {IMAGE_TIMEOUT}")
+    code, out, err = _on(host, cmd, timeout=IMAGE_TIMEOUT + 120)
+    if code is None and "timed out" in (err or ""):
+        raise StepError(f"the build may still be running on {shown}; it's safe to run launch again")
+    try:
+        rec = json.loads(out[out.index("{"):])
+    except ValueError:
+        raise StepError(f"the image step gave no result on {shown}: {_tail(err or out)}")
+    if not rec.get("ok"):
+        raise StepError(rec.get("error") or f"the image step failed on {shown}")
+    return rec
+
+
+def images_message(rec: dict, shown: str) -> str:
+    """"images on maxwell: 1 built, 2 reused" (per image, not per step)."""
+    src = [i["source"] for i in rec["images"].values()]
+    return f"images on {shown}: {src.count('built')} built, {src.count('reused')} reused"
+
+
 def _launch(run_p, s, st, lay, overwrite_own, inputs_dir) -> dict:
     host, work = st["host"], lay["work"]
     where = host or "local"
+    if st["runtime"] != "docker":
+        raise StepError(RUNTIME_ONLY_DOCKER)
     code, _, _ = _on(host, f"test -e {q(work)}", timeout=60)
     if code == 0:
         if not (overwrite_own and _own(run_p, "launch", where, work)):
@@ -393,6 +430,7 @@ def _launch(run_p, s, st, lay, overwrite_own, inputs_dir) -> dict:
         code, _, err = _on(host, f"rm -rf {q(work)}", timeout=120)
         if code != 0:
             raise StepError(f"could not remove this run's own {work} ({_tail(err, 2)})")
+    images = _images(st, lay)  # before anything is submitted; a failure stops here
     _log(run_p, "launch", where, work)
     cmd = (f"{PEGASUS_PY} {q(lay['backend'])} submit {q(lay['workflow_on_host'])} --work {q(work)} "
            f"--runtime {q(st['runtime'])}")
@@ -404,8 +442,9 @@ def _launch(run_p, s, st, lay, overwrite_own, inputs_dir) -> dict:
     except ValueError:
         raise StepError(f"submit gave no record: {_tail(out)}")
     return {"record": {"work_dir": rec["work"], "run_dir": rec["run_dir"], "submitted_at": rec["submitted_at"],
-                       "dagman_cluster": rec.get("dagman_cluster")},
-            "message": f"submitted `{rec['workflow']}` to HTCondor"
+                       "dagman_cluster": rec.get("dagman_cluster"), "images": images["steps"]},
+            "message": images_message(images, host or "this machine") + "; "
+                       + f"submitted `{rec['workflow']}` to HTCondor"
                        + (f" (DAGMan cluster {rec['dagman_cluster']})" if rec.get("dagman_cluster") else "")
                        + f"; Pegasus run folder {rec['run_dir']}"}
 

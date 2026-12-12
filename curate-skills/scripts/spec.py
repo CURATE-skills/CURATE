@@ -2249,9 +2249,21 @@ def cmd_start(args) -> dict:
         out = _start_from_run(args, at)
     new_state = load_state(out["run"]) if out.get("run") and (Path(out["run"]) / "state.json").is_file() else None
     extra = {"start_options": start_deploy_options(new_state)} if at == "deploy" else {}
+    summary = start_summary(at, out) + (pegasus_images_note(new_state) if at == "deploy" else "")
     if args.dry_run:
-        return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": start_summary(at, out), **extra}
-    return {"ok": True, "start_at": at, **out, "summary": start_summary(at, out), **extra}
+        return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": summary, **extra}
+    return {"ok": True, "start_at": at, **out, "summary": summary, **extra}
+
+
+def pegasus_images_note(s: dict | None) -> str:
+    """For "Start this run?": the Pegasus image plan, read-only ("" when it cannot run on Pegasus)."""
+    try:
+        P = _pegasus()
+        st = P.effective(s or {})
+        p = P.plan(s, st) if s and s.get("spec") else {"ok": False}
+        return f"\n\nIf it runs on Pegasus: {P.images_line(p, st)}." if p["ok"] else ""
+    except Exception:  # noqa: BLE001 — never block the question on the note
+        return ""
 
 
 def start_deploy_options(s: dict | None = None) -> list[str]:
@@ -2979,7 +2991,7 @@ def pegasus_option(s: dict | None) -> tuple[str, bool]:
             return P.option_label(st), False
         p = P.plan(s, st)
         if p["ok"]:
-            return P.option_label(st), True
+            return P.option_label(st, p), True
         return f"Approve & run on Pegasus (not available: {short_reason((p.get('problems') or [''])[0])})", False
     except Exception:  # noqa: BLE001 — never block the question on the label
         return GATE_OPTIONS[4][1], False

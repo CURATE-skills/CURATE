@@ -419,7 +419,7 @@ def test_show_returns_a_short_question_options_and_the_marker(make_run, capsys, 
     assert out["options"] == {1: ["Approve", "Stop here"], 2: ["Approve", "Stop here"],
                               3: ["Approve", "Show the full code", "Stop here"],
                               4: ["Approve & deploy to FaaSr (cloud)",
-                                  "Approve & run on Pegasus (this machine · docker:///python:3.12-slim)",
+                                  "Approve & run on Pegasus (this machine · 1 image from python:3.12-slim)",
                                   "Approve & run on Pegasus with a different image…", "Approve, no deploy"]}[gate]
 
 

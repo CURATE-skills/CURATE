@@ -95,10 +95,6 @@ def _check(spec: WorkflowSpec, image: str) -> tuple[list[str], list[str]]:
             problems.append(f"step {n.name} is not a plain main(inputs, outputs, params) function (the older "
                             "FaaSr style): regenerate it, or migrate the catalog it came from "
                             "(scripts/migrate_catalog.py)")
-        deps = clean_dependencies(n.dependencies)
-        if deps:
-            warnings.append(f"step {n.name} imports {', '.join(deps)}: these must already be in the image "
-                            f"{image}; nothing is installed at run time")
     return problems, warnings
 
 

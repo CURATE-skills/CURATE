@@ -24,11 +24,14 @@ class FakeDocker:
     """docker as the image command calls it. Records every call; behaviour set per test."""
 
     def __init__(self, present=(BASE,), pull_fails=False, build_out="", build_code=0, build_delay=0.0,
-                 import_fail=(), python_ok=True, pip_ok=True, save="ok", raise_on=None):
+                 import_fail=(), python_ok=True, pip_ok=True, save="ok", raise_on=None, tags=(),
+                 step_missing=None, step_error=None, load_fails=False):
         self.present, self.pull_fails = set(present), pull_fails
         self.build_out, self.build_code, self.build_delay = build_out, build_code, build_delay
         self.import_fail, self.python_ok, self.pip_ok = set(import_fail), python_ok, pip_ok
         self.save, self.raise_on = save, raise_on
+        self.tags, self.step_missing, self.step_error = set(tags), dict(step_missing or {}), step_error
+        self.load_fails = load_fails
         self.calls, self.lock = [], threading.Lock()
 
     def count(self, verb):
@@ -44,7 +47,14 @@ class FakeDocker:
         if verb == "image" and "--format" in argv:
             return 0, '["python@sha256:' + "d" * 64 + '"]\n', ""
         if verb == "image":
-            return (0, "[{}]", "") if argv[-1] in self.present else (1, "", "Error: No such image")
+            known = self.present | self.tags
+            return (0, "[{}]", "") if argv[-1] in known else (1, "", "Error: No such image")
+        if verb == "load":
+            if self.load_fails:
+                return 1, "", "Error: archive/tar: invalid tar header"
+            tar = Path(argv[-1])
+            self.tags.add(f"curate-env:{tar.stem}")
+            return 0, f"Loaded image: curate-env:{tar.stem}\n", ""
         if verb == "pull":
             if self.pull_fails:
                 return 1, "", "Error response from daemon: manifest for nosuch/base:1 not found: manifest unknown"
@@ -53,7 +63,18 @@ class FakeDocker:
         if verb == "build":
             assert "--pull" not in argv
             time.sleep(self.build_delay)
+            if self.build_code == 0:
+                self.tags.add(argv[3])
             return self.build_code, "Step 1/2 : FROM x\n" + self.build_out, ""
+        if verb == "run" and "-v" in argv:  # a step's code imported in its image
+            assert argv[argv.index("-v") + 1].endswith("/functions:/curate/functions:ro") and "--network" in argv
+            assert argv[argv.index("--entrypoint") + 2] in self.tags, "the tag must exist before it runs"
+            step = Path(argv[-1]).stem
+            if step in self.step_missing:
+                return 3, f"CURATE_MISSING {self.step_missing[step]}\n", ""
+            if self.step_error == step:
+                return 1, "", "Traceback (most recent call last):\n  ...\nSyntaxError: invalid syntax"
+            return 0, "CURATE_IMPORTED\n", ""
         if verb == "run":
             if not self.python_ok:
                 return 127, "", 'exec: "python3": executable file not found in $PATH'
@@ -112,10 +133,15 @@ def test_a_tar_that_exists_is_reused_without_calling_docker(monkeypatch, home, f
     root.mkdir()
     for h in hashes(folder):
         (root / f"{h}.tar").write_text("old")
-    fake = FakeDocker()
+    fake = FakeDocker(tags={f"curate-env:{h}" for h in hashes(folder)})
     r = run(monkeypatch, folder, fake)
-    assert r["ok"] and fake.calls == []
+    assert r["ok"], r
+    assert {c[1] for c in fake.calls} == {"image", "run"}  # no pull, build or save: only the step checks
     assert {h: i["source"] for h, i in r["images"].items()} == {h: "reused" for h in hashes(folder)}
+    pkgs, none = hashes(folder)
+    assert r["steps"] == {"s0": {"image_hash": pkgs, "image_source": "reused", "base_image": BASE},
+                          "s1": {"image_hash": pkgs, "image_source": "reused", "base_image": BASE},
+                          "s2": {"image_hash": none, "image_source": "reused", "base_image": BASE}}
 
 
 def test_a_missing_image_is_built_checked_and_saved(monkeypatch, home, folder):
@@ -135,11 +161,12 @@ def test_a_missing_image_is_built_checked_and_saved(monkeypatch, home, folder):
         assert "docker build -t curate-env:" + h in (root / f"{h}.log").read_text()
     assert "pandas==1.0\nrequests==1.0\n" in (root / f"{pkgs}.freeze").read_text()
     assert sorted(p.name for p in root.iterdir() if ".tmp-" in p.name) == []
-    verbs = [c[1] for c in fake.calls if c[-1] != BASE or c[1] != "image"]
+    verbs = [c[1] for c in fake.calls]
     builds = [c for c in fake.calls if c[1] == "build"]
     assert [c[2:4] for c in builds] == [["-t", f"curate-env:{h}"] for h in sorted((pkgs, none))]
     assert builds[0][-1] == str(folder / "images" / sorted((pkgs, none))[0])
-    assert verbs.count("save") == 2
+    assert verbs.count("save") == 2 and verbs.count("load") == 0
+    assert {st: i["image_source"] for st, i in r["steps"].items()} == {"s0": "built", "s1": "built", "s2": "built"}
 
 
 def test_built_and_saved_are_separate_steps(monkeypatch, home, folder):
@@ -150,6 +177,8 @@ def test_built_and_saved_are_separate_steps(monkeypatch, home, folder):
     run(monkeypatch, folder, fake)
     order = [c[1] for c in fake.calls]
     assert order.index("build") < order.index("run") < order.index("save")
+    step_runs = [i for i, c in enumerate(fake.calls) if c[1] == "run" and "-v" in c]
+    assert len(step_runs) == 3 and min(step_runs) > max(i for i, c in enumerate(fake.calls) if c[1] == "save")
 
 
 # ── c: the base ──
@@ -229,6 +258,58 @@ def test_import_names_come_from_the_image_first_then_the_table_then_dashes():
     # unknown everywhere: "-" -> "_"
     assert res["imports"]["my-missing-pkg"]["module"] == "my_missing_pkg"
     assert PI.IMPORT_NAMES["beautifulsoup4"] == "bs4" and PI.IMPORT_NAMES["pillow"] == "PIL"
+
+
+# ── every step, every launch: its code imports in its image ──
+
+def test_an_undeclared_import_stops_the_launch(monkeypatch, home, folder):
+    fake = FakeDocker(step_missing={"s2": "pandas"})
+    r = run(monkeypatch, folder, fake)
+    assert not r["ok"]
+    assert r["error"] == "step s2 imports pandas, which isn't in its image; declare it and make a new version"
+
+
+def test_the_import_check_also_runs_for_reused_images(monkeypatch, home, folder):
+    root = home / "curate-images"
+    root.mkdir()
+    for h in hashes(folder):
+        (root / f"{h}.tar").write_text("old")
+    fake = FakeDocker(tags={f"curate-env:{h}" for h in hashes(folder)}, step_missing={"s0": "scipy"})
+    r = run(monkeypatch, folder, fake)
+    assert not r["ok"] and r["error"].startswith("step s0 imports scipy, which isn't in its image")
+    assert fake.count("build") == 0
+
+
+def test_code_that_fails_on_import_for_another_reason(monkeypatch, home, folder):
+    r = run(monkeypatch, folder, FakeDocker(step_error="s1"))
+    assert not r["ok"] and r["error"].startswith("step s1: its code fails when imported in its image")
+    assert "SyntaxError" in r["error"]
+
+
+def test_a_pruned_tag_is_loaded_back_from_the_tar_before_the_check(monkeypatch, home, folder):
+    root = home / "curate-images"
+    root.mkdir()
+    for h in hashes(folder):
+        (root / f"{h}.tar").write_text("TAR")
+    fake = FakeDocker(tags=())  # docker image prune removed curate-env:*
+    r = run(monkeypatch, folder, fake)
+    assert r["ok"], r
+    loads = [c for c in fake.calls if c[1] == "load"]
+    assert sorted(c[-1] for c in loads) == sorted(str(root.resolve() / f"{h}.tar") for h in hashes(folder))
+    assert all(i["loaded_from_tar"] and i["source"] == "reused" for i in r["images"].values())
+    assert fake.count("build") == 0
+    r = run(monkeypatch, folder, FakeDocker(tags=(), load_fails=True))
+    assert not r["ok"] and r["error"].startswith("docker load -i ") and "invalid tar header" in r["error"]
+
+
+def test_the_import_script_reports_the_missing_top_level_module(tmp_path):
+    code = tmp_path / "step.py"
+    code.write_text("import os\nimport nosuchmod_xyz.sub\n\ndef main(inputs, outputs, params):\n    raise SystemExit(9)\n")
+    p = subprocess.run([sys.executable, "-c", PI.IMPORT_SCRIPT, str(code)], capture_output=True, text=True)
+    assert p.returncode == 3 and p.stdout.strip() == "CURATE_MISSING nosuchmod_xyz"
+    code.write_text("import json\n\ndef main(inputs, outputs, params):\n    raise SystemExit(9)\n")  # main not called
+    p = subprocess.run([sys.executable, "-c", PI.IMPORT_SCRIPT, str(code)], capture_output=True, text=True)
+    assert p.returncode == 0 and p.stdout.strip() == "CURATE_IMPORTED"
 
 
 # ── b, g: one build per hash, and the deadline ──

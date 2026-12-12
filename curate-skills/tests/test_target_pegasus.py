@@ -30,21 +30,22 @@ def save(run, s):
 
 DEFAULT_IMG = "docker:///python:3.12-slim"
 DIFFERENT = "Approve & run on Pegasus with a different image…"
+PLAN = "1 image from python:3.13-slim"  # the MapReduce source run: no packages, one base-only image
 
 
 def test_options_name_target_and_image(source_run, capsys, monkeypatch):
     at_gate4(source_run)
     out = ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)
-    assert out["options"] == ["Approve & deploy to FaaSr (cloud)", f"Approve & run on Pegasus (this machine · {DEFAULT_IMG})",
+    assert out["options"] == ["Approve & deploy to FaaSr (cloud)", f"Approve & run on Pegasus (this machine · {PLAN})",
                               DIFFERENT, "Approve, no deploy"]  # Stop is typed, as the question says
     assert out["question"].startswith('Approve this workflow, and where should it run? (type "stop" to stop here)')
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "local")
     assert ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)["options"][1] == \
-        f"Approve & run on Pegasus (this machine · {DEFAULT_IMG})"
+        f"Approve & run on Pegasus (this machine · {PLAN})"
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
-    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:2")
+    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:2")  # no longer what jobs run in (step 10)
     out = ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)
-    assert out["options"][1] == "Approve & run on Pegasus (maxwell · docker:///me/img:2)"
+    assert out["options"][1] == f"Approve & run on Pegasus (maxwell · {PLAN})"
 
 
 def test_option_label_from_the_settings_file(source_run, capsys, monkeypatch, tmp_path):
@@ -53,7 +54,7 @@ def test_option_label_from_the_settings_file(source_run, capsys, monkeypatch, tm
     monkeypatch.setattr(envfile, "default_path", lambda: f)
     at_gate4(source_run)
     assert ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)["options"][1] == \
-        f"Approve & run on Pegasus (lab-server · {DEFAULT_IMG})"
+        f"Approve & run on Pegasus (lab-server · {PLAN})"
     import os
     assert "CURATE_PEGASUS_HOST" not in os.environ  # read, never exported
 
@@ -76,12 +77,15 @@ def test_gate4_summary_local(source_run, capsys):
     assert (f"**Pegasus** on this machine: `{wid}`, 11 jobs, image "
             f"`{DEFAULT_IMG}` (the built-in default), runtime docker, 5 deliverables") in sec
     assert "- input files you must provide: none" in sec
+    assert "- images: 1 image from python:3.13-slim; missing ones are built on this machine at launch" in sec
     # no file lists at the gate, for either target
     for listing in ("### Deploy would write", "### Pegasus run would write", "Files in the workflow draft", "- Writes:",
                     "workflow.yml", "functions/", "word_count_{rank5}"):
         assert listing not in md, listing
     full = (source_run / "review" / "gate4.md").read_text()  # the review file keeps them
     assert "### Pegasus run would write" in full and "workflow.yml" in full and "### Deploy would write" in full
+    assert ("- Images: 1 image from python:3.13-slim; missing ones are built on this machine at launch, into "
+            "`~/curate-images/` there") in full and "/images/` (one Dockerfile per image)" in full
 
 
 def test_gate4_summary_remote_and_setting_image(source_run, capsys, monkeypatch):
@@ -271,7 +275,9 @@ def test_start_at_deploy_offers_both_targets_and_runs_on_pegasus(source_run, cap
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
     code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
     assert code == 0, out
-    assert out["start_options"] == ["Yes, deploy to FaaSr (cloud)", f"Yes, run on Pegasus (maxwell · {DEFAULT_IMG})",
+    assert out["summary"].endswith("If it runs on Pegasus: images: 1 image from python:3.13-slim; missing ones are "
+                                   "built on maxwell at launch.")
+    assert out["start_options"] == ["Yes, deploy to FaaSr (cloud)", f"Yes, run on Pegasus (maxwell · {PLAN})",
                                     "Yes, run on Pegasus with a different image…", "Stop"]
     new = Path(out["run"])
     res = ok(S, ["confirm-start", "--session", str(new), "--deploy", "pegasus"], capsys)
