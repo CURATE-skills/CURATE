@@ -344,7 +344,11 @@ def test_a_closed_connection_through_a_jump_host_says_to_log_in(remote, monkeypa
     assert state(remote)["stage"] == "monitor"
 
 
-@pytest.mark.parametrize("err", [TIMED_OUT, *TIMED_OUT.splitlines()], ids=["both lines", "banner", "port"])
+@pytest.mark.parametrize("err", [
+    TIMED_OUT, *TIMED_OUT.splitlines(),
+    "ssh: connect to host maxwell port 22: Operation timed out\n",  # no jump host: macOS, then Linux
+    "ssh: connect to host maxwell port 22: Connection timed out\n"],
+    ids=["both lines", "banner", "port", "direct (macOS)", "direct (Linux)"])
 def test_each_timeout_line_gets_the_hint_from_ssh_and_scp(err):
     def runner(cmd, timeout):
         return 255, "", err

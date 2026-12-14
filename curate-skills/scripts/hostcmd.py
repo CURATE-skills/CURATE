@@ -72,9 +72,11 @@ def scp(host, sources, dest, runner=run, timeout=600):
 NO_LOGIN = re.compile(r"permission denied \(|host key verification failed|connection (refused|closed|reset)"
                       r"|control ?(socket|path)|mux_client", re.I)
 # With ProxyJump, a closed shared connection shows up as a timeout: the jump host gets no login, so
-# ssh waits for the host's banner. Only ssh's own wording: a file's "Connection timed out" (a network
-# disk) is not a login problem.
-TIMED_OUT = re.compile(r"timed out during banner exchange|connection to \S+ port \d+ timed out", re.I)
+# ssh waits for the host's banner. Without a jump host, connecting itself times out ("Operation timed
+# out" on macOS, "Connection timed out" on Linux). Only ssh's own wording: a file's "Connection timed
+# out" (a network disk) is not a login problem.
+TIMED_OUT = re.compile(r"timed out during banner exchange|connection to \S+ port \d+ timed out"
+                       r"|connect to host \S+ port \d+: (operation|connection) timed out", re.I)
 
 
 def no_login(err) -> bool:
