@@ -9,14 +9,16 @@ run as the launching user, in ~/curate-images/ (the real path of that user's hom
   a. <hash>.tar exists                      -> reused
   b. else take <hash>.lock (flock) and look for the tar again (another launch may have built it)
   c. the base image is present (docker image inspect), else docker pull; a failed pull stops with
-     "<where> couldn't download base image X. Only public registry images are supported."
+     "<where> couldn't download base image X. Only public registry images are supported." and
+     docker's error in parentheses
   d. docker build -t curate-env:<hash> (no --pull: the base just checked is the one used)
   e. one docker run checks that python3 and pip run in the image and imports each declared package
      (distribution -> import name: packages_distributions() inside the image, then IMPORT_NAMES,
      then "-" -> "_"); pip refusing an externally managed base (PEP 668) is said plainly
   f. writes <hash>.Dockerfile, <hash>.freeze (pip freeze, plus the base image's digest) and
      <hash>.log, then docker save to a temporary file in the same folder, renamed into place last:
-     the tar only ever exists complete, and it is what marks the image done
+     the tar only ever exists complete, and it is what marks the image done. A failure in c-e, or
+     before them, leaves <hash>.log too, starting with a header: time, base, what failed
   then, for every step on every launch (reused images too): its code is imported inside its image
   (docker run --rm, the bundle's functions/ mounted read-only, the module loaded without calling
   main), so an import its packages do not provide stops the launch before submit. A tag missing
@@ -142,6 +144,8 @@ def docker(dl: Deadline, *args):
         return RUN(["docker", *args], timeout=dl.left())
     except subprocess.TimeoutExpired:
         raise ImageError(dl.timeout_message()) from None
+    except OSError as e:  # no docker command on this host
+        raise ImageError(f"docker could not be started on {dl.where}: {e}") from None
 
 
 def images_root() -> Path:
@@ -155,11 +159,15 @@ def tail(text: str, n: int = 12) -> str:
 
 # ── c, d: the base and the build ─────────────────────────────────────────────
 
-def ensure_base(dl: Deadline, base: str) -> None:
-    code, _, _ = docker(dl, "image", "inspect", base)
+def ensure_base(dl: Deadline, base: str, log: list[str]) -> None:
+    log.append(f"$ docker image inspect {base}")  # before it runs: a timeout still shows which command
+    code, _, err = docker(dl, "image", "inspect", base)
     if code == 0:
+        log.append("present")
         return
+    log += [err.strip(), f"$ docker pull {base}"]
     code, out, err = docker(dl, "pull", base)
+    log.append(f"{out}{err}")
     if code != 0:
         raise ImageError(f"{dl.where} couldn't download base image {base}. Only public registry images are "
                          f"supported. (docker pull: {tail(err or out, 3)})")
@@ -226,6 +234,12 @@ def save_tar(dl: Deadline, h: str, root: Path) -> Path:
     return final
 
 
+def failure_header(base: str, error: ImageError) -> str:
+    """The top of <hash>.log when the image was not made."""
+    return (f"# time: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n# base image: {base}\n"
+            f"# failed: {str(error).splitlines()[0]}\n")
+
+
 # ── a–g for one hash ─────────────────────────────────────────────────────────
 
 def remove_stale_temps(root: Path, h: str, older_than: float) -> list[str]:
@@ -270,14 +284,17 @@ def ensure(dl: Deadline, folder: Path, h: str, base: str, packages: list[str], s
             return {**rec, "source": "reused"}
         remove_stale_temps(root, h, dl.seconds)
         context = folder / "images" / h
-        if not (context / "Dockerfile").is_file():
-            raise ImageError(f"{context}/Dockerfile is missing from the workflow folder")
         log: list[str] = []
         try:
-            ensure_base(dl, base)
+            if not (context / "Dockerfile").is_file():
+                raise ImageError(f"{context}/Dockerfile is missing from the workflow folder")
+            ensure_base(dl, base, log)
             build_image(dl, h, base, context, log)
             res = check_image(dl, h, base, packages, steps, log)
             digest = base_digest(dl, base)
+        except ImageError as e:
+            log.insert(0, failure_header(base, e))
+            raise
         finally:
             (root / f"{h}.log").write_text("\n".join(log))
         (root / f"{h}.Dockerfile").write_text((context / "Dockerfile").read_text())

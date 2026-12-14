@@ -15,7 +15,7 @@ import runstate
 
 import pegasus_deploy as PD
 import spec as S
-from conftest import ok
+from conftest import call, ok
 from test_start import source_run, state  # noqa: F401  (fixture)
 
 IR_DIR = Path(__file__).resolve().parents[1] / "curate_ir"
@@ -341,6 +341,18 @@ def test_a_failed_image_step_stops_launch_before_submit(peg_run, fake):
     assert [e["step"] for e in PD.read_log(peg_run.resolve())] == ["prepare"]  # launch wrote nothing
     fake.image_error = None  # fixed (e.g. the host can pull again): launch again, no --overwrite-own needed
     assert run_steps(peg_run, "launch")["stage"] == "monitor"
+
+
+def test_launch_shows_dockers_error_when_the_base_cannot_be_pulled(peg_run, fake, monkeypatch, capsys):
+    """The message as pegasus_images.ensure_base writes it reaches the launch output unchanged."""
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    run_steps(peg_run, "prepare", "copy")
+    fake.image_error = ("maxwell couldn't download base image python:3.99-nonexistent. Only public registry images are "
+                        "supported. (docker pull: Error response from daemon: manifest for python:3.99-nonexistent "
+                        "not found: manifest unknown: manifest unknown)")
+    code, out = call(PD, ["launch", "--run", str(peg_run), "--confirmed"], capsys)
+    assert code == 1 and out["error"] == fake.image_error
+    assert state(peg_run)["pegasus"]["steps"]["launch"]["error"] == fake.image_error
 
 
 def test_an_ssh_timeout_during_the_image_step_says_it_may_still_be_running(peg_run, fake, monkeypatch):

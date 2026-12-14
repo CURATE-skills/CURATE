@@ -305,9 +305,10 @@ two rules (`pegasus_deploy.py`, `monitor.py`), or in Claude Code:
   still be running on the host; it's safe to run launch again.
 - **Files in `~/curate-images/`**, per image: `<hash>.tar` (the image Pegasus loads),
   `<hash>.Dockerfile`, `<hash>.freeze` (`pip freeze` inside the image) and `<hash>.log` (the build
-  log). Nothing deletes them: to free space, delete files there yourself (and the `curate-env:<hash>`
-  tags with `docker image rm`); a later launch rebuilds what it needs. Two launches at once build
-  each image once (a lock per image).
+  log; when an image can't be made, it starts with the time, the base and what failed, and includes
+  Docker's output, also when the base couldn't be downloaded). Nothing deletes them: to free space,
+  delete files there yourself (and the `curate-env:<hash>` tags with `docker image rm`); a later
+  launch rebuilds what it needs. Two launches at once build each image once (a lock per image).
 - **Known gap:** stub tests at Gate 3 run on your machine through uv and are not fully isolated
   (your Python's user site-packages, `PYTHONPATH`, and parity mode can make a package available that
   the function didn't declare). The import check at launch catches that before the run starts.

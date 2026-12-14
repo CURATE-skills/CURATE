@@ -1,6 +1,7 @@
 """Step 10, stage 3: pegasus_backend.py image, with a fake docker (no Docker, network or host)."""
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ import pegasus_backend as PB  # noqa: E402
 import pegasus_images as PI  # noqa: E402
 
 BASE = "python:3.13-slim"
+PULL_ERROR = "Error response from daemon: manifest for nosuch/base:1 not found: manifest unknown"
 
 
 class FakeDocker:
@@ -57,7 +59,7 @@ class FakeDocker:
             return 0, f"Loaded image: curate-env:{tar.stem}\n", ""
         if verb == "pull":
             if self.pull_fails:
-                return 1, "", "Error response from daemon: manifest for nosuch/base:1 not found: manifest unknown"
+                return 1, "", PULL_ERROR
             self.present.add(argv[-1])
             return 0, "pulled", ""
         if verb == "build":
@@ -202,6 +204,40 @@ def test_a_base_that_cannot_be_pulled_stops_with_the_message(monkeypatch, home, 
     assert r["error"].startswith(f"maxwell couldn't download base image {BASE}. Only public registry images are "
                                  "supported.")
     assert fake.count("build") == 0 and not list((home / "curate-images").glob("*.tar"))
+    assert r["error"].endswith(f"supported. (docker pull: {PULL_ERROR})")  # docker's own words, in the message
+    lines = failed_log(home, r).splitlines()
+    assert re.fullmatch(r"# time: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}", lines[0])
+    assert lines[1] == f"# base image: {BASE}" and lines[2] == f"# failed: {r['error']}"
+    assert [l for l in lines[3:] if l] == [f"$ docker image inspect {BASE}", "Error: No such image",
+                                           f"$ docker pull {BASE}", PULL_ERROR]
+
+
+def failed_log(home, r) -> str:
+    return (home / "curate-images" / f"{r['failed']}.log").read_text()
+
+
+def test_other_failures_before_the_build_are_logged_too(monkeypatch, home, folder):
+    r = run(monkeypatch, folder, FakeDocker(present=(), raise_on="pull"))  # the deadline passes during the pull
+    log = failed_log(home, r)
+    assert "safe to run launch again" in r["error"] and f"# failed: {r['error']}" in log
+    assert log.rstrip().endswith(f"$ docker pull {BASE}")
+
+    def no_docker(argv, timeout):
+        raise FileNotFoundError(2, "No such file or directory", "docker")
+    r = run(monkeypatch, folder, no_docker)
+    assert not r["ok"] and r["error"].startswith("docker could not be started on maxwell: ")
+    assert f"# failed: {r['error']}" in failed_log(home, r)
+    (folder / "images" / r["failed"] / "Dockerfile").unlink()
+    r = run(monkeypatch, folder, FakeDocker())
+    assert "Dockerfile is missing" in r["error"] and f"# failed: {r['error']}" in failed_log(home, r)
+
+
+def test_a_launch_that_works_replaces_the_failed_log(monkeypatch, home, folder):
+    r = run(monkeypatch, folder, FakeDocker(present=(), pull_fails=True))
+    assert "# failed:" in failed_log(home, r)
+    assert run(monkeypatch, folder, FakeDocker(present=()))["ok"]
+    log = failed_log(home, r)
+    assert "# failed:" not in log and f"$ docker pull {BASE}\npulled" in log and "$ docker build" in log
 
 
 # ── e: what runs in the image ──
