@@ -109,7 +109,7 @@ def test_foreground(env, status):
     doctor.check_foreground(r, env)
     assert one(r)[0] == status
     if status == "fail":
-        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --plugin-dir" in one(r)[1]
+        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir <path to curate-skills> --plugin-dir" in one(r)[1]
 
 
 @pytest.fixture

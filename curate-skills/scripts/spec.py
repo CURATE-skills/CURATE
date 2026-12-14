@@ -339,7 +339,7 @@ def preflight_error() -> str:
     return (f"{FOREGROUND_VAR} is not set to 1 in this Claude Code session, so curate-mga "
             "subagents would run in the background and the session would stall after each "
             "one. Quit and relaunch with the `curate` shell alias, which sets it: "
-            f"alias curate='{FOREGROUND_VAR}=1 claude --plugin-dir <path to curate-skills>' "
+            f"alias curate='{FOREGROUND_VAR}=1 claude --add-dir <path to curate-skills> --plugin-dir <path to curate-skills>' "
             "(see the plugin README). Then resume with /curate --resume <run_id>.")
 
 
@@ -390,8 +390,20 @@ def _faasr_deploy(s: dict, ref: str | None) -> dict | None:
             "torn_down": gone, "teardown_run": None if gone else ref}
 
 
+def _need_stage(s: dict) -> None:
+    """A run opened by a session has no stages of its own (the session has them). It is named on its own
+    when that session is not here (the run was copied from another project) or went on to another run."""
+    if runstate.is_execution(s) and "stage" not in s:
+        ref, sid = s.get("reference"), (s.get("session") or {}).get("session_id")
+        raise InputError(f"run {ref} has no stages of its own: it belongs to session {sid}, which is not in this project "
+                         "(was the run copied here?) or now uses another run. `monitor.py status --run "
+                         f"{ref}` shows its result; to run the version again: /{PLUGIN}:curate --start-at deploy "
+                         f"--workflow {s.get('workflow_id')}")
+
+
 def cmd_status(args) -> dict:
     s = load_state(args.session)
+    _need_stage(s)
     spec = spec_of(s.get("spec"))
     return {"ok": True, "run_id": s["run_id"], "kind": "execution" if runstate.is_execution(s) else "generation",
             "reference": s.get("reference") or (s.get("execution") or {}).get("reference"),
@@ -2060,6 +2072,15 @@ def _start_deploy(args) -> dict:
         except X.ExecutionError as e:
             raise InputError(str(e)) from e
     spec = spec_of(spec_d)
+    # a version copied here by hand, without the marker of workflows/: runs there would not be found by
+    # their id, or listed, and publishing would be refused. Its approved.json checked out, so mark it.
+    unmarked = vdir.parent == ids.workflows_root(project) and not ids.is_curate_root(vdir.parent)
+    if unmarked:
+        problem = ids.unmarked_problem(project) if a is not None else (
+            f"{vdir.parent} has no {ids.WORKFLOWS_MARKER} file and {wid} has no {ids.APPROVED}, so it cannot be checked; "
+            f"if the folder is CURATE's own, put back an empty {ids.WORKFLOWS_MARKER} file in it")
+        if problem:
+            raise InputError(problem)
     name, version = ids.parse_workflow_id(wid)
     from_run = (src or {}).get("run_id")
     preview = {
@@ -2074,9 +2095,13 @@ def _start_deploy(args) -> dict:
         "copies": [f"the approved version {wid}"],
         "redoes": ["deploy", "monitor", "Gate 5 (nothing is saved: the version is already published)"],
         "settings": {},
+        **({"warnings": [f"`{vdir.parent}` had no {ids.WORKFLOWS_MARKER} file (the version was copied here); starting "
+                         "adds it, and a .gitignore if there is none"]} if unmarked else {}),
     }
     if args.dry_run:
         return preview
+    if unmarked:
+        ids.adopt_workflows_root(project)
     rid, d = X.reserve_execution(project, wid)
     ref = ids.reference(wid, rid)
     first = {"gate": 4, "decision": "copied", "structural": None, "ts": _now(),
@@ -2505,6 +2530,7 @@ def cmd_require(args) -> dict:
 
 def cmd_next(args) -> dict:
     s = load_state(args.session)
+    _need_stage(s)
     skill = next_skill(s)
     out = {"ok": True, "stage": s["stage"], "next_skill": skill,
            "command": f"/{skill} {runstate.flag(s, skill)}" if skill else None}

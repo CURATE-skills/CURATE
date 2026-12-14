@@ -50,8 +50,8 @@ and `result` values (no unconfirmed match). It reads, here or over ssh, the Pega
 `state.pegasus.run_dir` records (so it works after a logout or reboot): DAGMan's exit status and
 each job's state. It never submits, removes or changes the workflow. When DAGMan has finished, it
 copies the declared outputs into the run's Pegasus work folder (`deliver/`, plus `run-report.json`)
-and, for an ssh host, fetches both into the run's `result/`; then into the run's one `outputs/`, its
-results folder (with `FAILED.txt` when the run failed: partial outputs, and a `manifest.json`), which
+and from there (for an ssh host, through a temporary `.fetch-<pid>/` in the run, deleted afterwards) into
+the run's one `outputs/`, its results folder (with `FAILED.txt` when the run failed: partial outputs, and a `manifest.json`), which
 the last line names. A re-check that collects again fills the same `outputs/` in, as FaaSr's
 `download-outputs` does (below); a line starting `!` names any hand-edited file it left alone. Success needs DAGMan exit 0 and
 every declared output delivered. A `timeout` means DAGMan is still running the workflow; the
@@ -76,6 +76,10 @@ The last entry of `lines` is the verdict (`✓ workflow succeeded` / `✗ workfl
 | `success_unconfirmed` | the run moved to `finalize`; Gate 5 first asks the user to accept runs matched by time only (`stages/finalize.md`) |
 | `failure` | the run is stopped. Print `stop_message` exactly (`/curate --resume` first, then `recheck_command`, which re-checks the same invocation and can replace the verdict), then one line: the details are in the `details` file. |
 | `timeout` | the run is stopped. Print `stop_message` exactly (`/curate --resume` first, then `recheck_command`, which continues watching the same invocation with a fresh budget). |
+
+A poll that returns `ok: false` with an `error` and no `result` recorded nothing: the run is still at
+`monitor` (e.g. a finished Pegasus run whose results could not be fetched from the ssh host). Print
+the `error` exactly and stop; `/curate-skills:curate-monitor --run <run>` tries again.
 
 Only if the user asks why or for details: read the `details` file the poll returned
 (`monitor-report.md` in the run) and answer from it. Job-log text is never shown or saved; excerpts there are

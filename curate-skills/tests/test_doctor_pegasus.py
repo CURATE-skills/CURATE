@@ -18,8 +18,8 @@ def rows(r):
 class FakeHost:
     """Answers doctor._run: commands are matched by a substring of the shell command."""
 
-    def __init__(self, answers=None, ssh_ok=True):
-        self.calls, self.ssh_ok = [], ssh_ok
+    def __init__(self, answers=None, ssh_ok=True, shared=False, err="ssh: connect to host maxwell port 22: Connection refused"):
+        self.calls, self.ssh_ok, self.shared, self.err = [], ssh_ok, shared, err
         self.answers = {"true": (0, "", ""), "pegasus-version": (0, "5.1.3\n", ""),
                         "import Pegasus.api": (0, "", ""), "condor_q": (0, "", ""),
                         "docker info": (0, "29.2.1\n", ""), "curate-images": (0, "", "")}
@@ -27,8 +27,11 @@ class FakeHost:
 
     def __call__(self, cmd, timeout=60, **kw):
         self.calls.append(cmd)
+        if cmd[:3] == ["ssh", "-O", "check"]:
+            return (0, "", "Master running (pid=1)\n") if self.shared else (
+                255, "", 'No ControlPath specified for "-O" command\n')
         if cmd[0] == "ssh" and not self.ssh_ok:
-            return 255, "", "ssh: connect to host maxwell port 22: Connection refused"
+            return 255, "", self.err
         command = cmd[-1]
         for key, ans in self.answers.items():
             if key == command or (key != "true" and key in command):
@@ -95,7 +98,8 @@ def test_remote_host_runs_everything_over_batch_ssh(monkeypatch):
     assert list(got) == ["ssh", "pegasus-version", "Pegasus Python API", "HTCondor", "container runtime", "image folder"]
     assert all(s == "ok" for s, _ in got.values()) and "on maxwell" in got["HTCondor"][1]
     assert "~/curate-images/ on maxwell is writable" in got["image folder"][1]
-    for c in fake.calls:
+    assert fake.calls[0] == ["ssh", "-O", "check", "maxwell"]  # before the login: that may open a connection
+    for c in fake.calls[1:]:
         assert c[:6] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "maxwell"]
 
 
@@ -106,7 +110,41 @@ def test_unreachable_host_stops_early(monkeypatch):
     doctor.check_pegasus_host(r, doctor.pegasus_settings({"CURATE_PEGASUS_HOST": "maxwell"}))
     got = rows(r)
     assert got["ssh"][0] == "fail" and "Connection refused" in got["ssh"][1] and "ssh maxwell true" in got["ssh"][1]
-    assert got["pegasus"][0] == "fail" and len(fake.calls) == 1
+    assert got["pegasus"][0] == "fail" and len(fake.calls) == 2  # the connection check and the login
+
+
+def ssh_row(monkeypatch, **kw):
+    monkeypatch.setattr(doctor, "_run", FakeHost(**kw))
+    r = doctor.Report()
+    doctor.check_pegasus_host(r, {"host": "maxwell", "runtime": "docker"})
+    return rows(r)["ssh"]
+
+
+def test_the_ssh_line_says_how_the_login_works(monkeypatch):
+    assert ssh_row(monkeypatch) == ("ok", "maxwell reachable (key-based, no prompt)")
+    status, msg = ssh_row(monkeypatch, shared=True)
+    assert status == "ok" and "shared connection (ControlMaster)" in msg and "key-based" not in msg
+    assert msg.endswith("log in once with: ssh maxwell true")
+
+
+@pytest.mark.parametrize("err,login", [
+    ("me@maxwell: Permission denied (publickey,keyboard-interactive).", True),
+    ("Host key verification failed.", True),
+    ("ssh: Could not resolve hostname maxwell: nodename nor servname provided", False)])
+def test_without_a_connection_doctor_says_to_log_in_once(monkeypatch, err, login):
+    status, msg = ssh_row(monkeypatch, ssh_ok=False, err=err)
+    assert status == "fail" and err in msg and "key-based" not in msg
+    assert ("No shared connection is open: log in once with: ssh maxwell true" in msg) is login
+    assert login or "Check that `ssh maxwell true` works" in msg
+    assert "times out" not in msg
+
+
+def test_doctor_explains_a_timeout_through_a_jump_host(monkeypatch):
+    err = "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out"
+    status, msg = ssh_row(monkeypatch, ssh_ok=False, err=err)
+    assert status == "fail" and "Connection to UNKNOWN port 65535 timed out" in msg
+    assert ("No shared connection is open: log in once with: ssh maxwell true; if that also times out, check your "
+            "network or whether maxwell is up. Run it in a terminal") in msg
 
 
 @pytest.mark.parametrize("key,answer,check", [

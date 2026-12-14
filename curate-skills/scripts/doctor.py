@@ -38,6 +38,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import envfile  # noqa: E402  (standard library only)
+import hostcmd  # noqa: E402  (standard library only)
 import leakcheck  # noqa: E402  (standard library only)
 
 PLUGIN_NAME = "curate-skills"
@@ -48,7 +49,7 @@ DEPLOY_VARS = ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_S3_ENDPOINT", "F
                "FAASR_S3_REGION")  # emit.PLACEHOLDER_VARS: filled into the deploy copy
 S3_KEY_VARS = ("S3_AccessKey", "S3_SecretKey")  # or their upper-case spelling, as deploy.env_key
 UV_TIMEOUT = 600  # first run downloads Python 3.13 and packages
-LAUNCH = f"{FOREGROUND_VAR}=1 claude --plugin-dir <path to curate-skills>"
+LAUNCH = f"{FOREGROUND_VAR}=1 claude --add-dir <path to curate-skills> --plugin-dir <path to curate-skills>"
 CLASSIC_HOWTO = ("Create a classic token (GitHub → Settings → Developer settings → Personal access tokens → "
                  "Tokens (classic)) with scopes repo and workflow, and put it in GH_PAT")
 
@@ -640,13 +641,23 @@ def check_pegasus_host(r: Report, s: dict):
     host = s["host"]
     there = f" on {host}" if host else ""
     if host:
+        # asked before logging in: with ControlMaster auto the login below opens a connection itself
+        shared = _run(["ssh", "-O", "check", host], timeout=20)[0] == 0
         code, out, err = _on(host, "true", timeout=20)
         if code != 0:
-            r.add("pegasus", "ssh", "fail", f"cannot log in to {host} without a prompt ({_tail(err)}). Check "
-                  f"`ssh {host} true` works in a terminal (key-based login, host key accepted).")
+            if hostcmd.no_login(err):
+                fix = (("The shared connection does not answer" if shared else "No shared connection is open")
+                       + f": {hostcmd.login_hint(host, err)}. Run it in a terminal (the README's Pegasus "
+                       "section has the ssh setup). With an ssh key instead, that command must work without "
+                       "asking anything.")
+            else:
+                fix = f"Check that `ssh {host} true` works in a terminal."
+            r.add("pegasus", "ssh", "fail", f"cannot log in to {host} without a prompt ({_tail(err)}). {fix}")
             r.add("pegasus", "pegasus", "fail", f"not checked: {host} is not reachable (see above).")
             return
-        r.add("pegasus", "ssh", "ok", f"{host} reachable (key-based, no prompt)")
+        r.add("pegasus", "ssh", "ok", f"{host} reachable " + (
+            f"through a shared connection (ControlMaster); once it has closed, {hostcmd.login_hint(host)}" if shared
+            else "(key-based, no prompt)"))
 
     code, out, err = _on(host, "pegasus-version")
     ver = (out or "").strip()

@@ -57,7 +57,6 @@ PEGASUS_TOOLS = PLUGIN_DIR / "curate_ir"  # the backend copied to a Pegasus host
 LOG = Path("deploy-log.jsonl")  # in the run
 LEGACY_LOG = Path("pegasus") / "deploy-log.jsonl"  # runs made before runs had their own state
 REMOTE_ROOT = "curate-runs"
-SSH_OPTS = hostcmd.SSH_OPTS
 PEGASUS_PY = 'PYTHONPATH="$(pegasus-config --python)" python3'
 STEP_DONE = {"prepare": "prepared", "copy": "copied", "launch": "launched"}
 STEP_WHAT = {"prepare": "write the Pegasus workflow folder (IR, functions, inputs) and validate it",
@@ -382,8 +381,7 @@ def _copy(run_p, s, st, lay, overwrite_own, inputs_dir) -> dict:
     if code != 0:
         raise StepError(f"could not create {host}:{remote} ({_tail(err, 2)})")
     _log(run_p, "copy", host, remote)
-    code, _, err = RUN(["scp", "-r", "-q", *SSH_OPTS, str(lay["workflow_dir"]), str(PEGASUS_TOOLS), f"{host}:{remote}/"],
-                       timeout=600)
+    code, _, err = hostcmd.scp(host, [lay["workflow_dir"], PEGASUS_TOOLS], f"{host}:{remote}/", runner=RUN)
     if code != 0:
         raise StepError(f"scp to {host}:{remote} failed ({_tail(err, 3)})")
     return {"record": {"remote_dir": remote}, "message": f"copied to {host}:{remote}"}

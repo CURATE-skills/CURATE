@@ -521,4 +521,4 @@ def test_commands_get_the_host_env(monkeypatch):
                         subprocess.CompletedProcess(cmd, 0, "", ""))
     PD._run(["true"])
     assert seen["env"] == PD.host_env()
-    assert PD.host_env is hostcmd.host_env and PD.SSH_OPTS == hostcmd.SSH_OPTS
+    assert PD.host_env is hostcmd.host_env

@@ -45,7 +45,16 @@ def test_one_alias_as_written(tmp_path):
     rc.write_text(_alias("curate").replace(PLACEHOLDER, str(PLUGIN)) + "\n")
     out = subprocess.run(["bash", "--rcfile", str(rc), "-i", "-c", "curate"], capture_output=True, text=True,
                          timeout=30, env={"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(home)}).stdout
-    assert f"in: --plugin-dir {PLUGIN} bg=1" in out
+    assert f"in: --add-dir {PLUGIN} --plugin-dir {PLUGIN} bg=1" in out
+
+
+def test_the_laptop_steps_are_in_order_and_show_the_same_alias():
+    laptop = README[README.index("**Running from a laptop"):README.index("### 2. Settings\n")]
+    steps = ["~/.ssh/config", "ControlMaster auto", "   ssh maxwell true\n", "CURATE_PEGASUS_HOST=maxwell", "alias curate=",
+             "/curate-skills:curate-doctor --pegasus", "approve & run on Pegasus"]
+    at = [laptop.index(x) for x in steps]
+    assert at == sorted(at)
+    assert laptop.count(_alias("curate")) == 1
 
 
 def test_template_copy_command_matches_the_template():

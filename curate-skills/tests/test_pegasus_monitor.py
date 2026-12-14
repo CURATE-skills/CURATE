@@ -2,6 +2,7 @@
 changes, Gate 5 and the catalog check; locally and over ssh, with a scripted fake host; and once
 with the real backend on a synthetic finished run folder. No Pegasus, HTCondor or ssh."""
 import json
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -206,7 +207,6 @@ def test_remote_status_collect_and_fetch(peg_run, monkeypatch, tmp_path):  # noq
     host = Host([ALL], collect=report())
     out = poll(peg_run, host, monkeypatch)
     s = state(peg_run)
-    res = Path(s["execution"]["dir"]) / "result"  # the run's folder holds its results
     outdir = Path(s["execution"]["dir"]) / "outputs"
     assert out["result"] == "success" and out["lines"][-1].endswith(f"results in {outdir})")
     assert (outdir / "results" / "word_count_1.json").is_file() and (outdir / "run-report.json").is_file()
@@ -215,9 +215,206 @@ def test_remote_status_collect_and_fetch(peg_run, monkeypatch, tmp_path):  # noq
     assert f"{rec['remote_dir']}/curate_ir/backends/pegasus_backend.py status {rec['remote_dir']}/bundle/workflow.yml" in ssh[0][-1]
     scp = [c for c in host.calls if c[0] == "scp"]
     assert [c[-2] for c in scp] == [f"maxwell:{rec['work_dir']}/run-report.json", f"maxwell:{rec['work_dir']}/deliver"]
-    assert (res / "run-report.json").is_file() and (res / "deliver" / "results" / "word_count_1.json").is_file()
-    mon = state(peg_run)["monitor"]
-    assert mon["deliver_dir"] == str(res / "deliver") and mon["run_report"] == str(res / "run-report.json")
+    # one copy here: they were fetched into a temporary folder in the run, deleted once outputs/ was written
+    run_dir = Path(s["execution"]["dir"])
+    assert {Path(c[-1]) for c in scp} == {run_dir / f".fetch-{os.getpid()}"}
+    assert not (run_dir / "result").exists() and not list(run_dir.glob(".fetch-*"))
+    mon = s["monitor"]
+    assert "deliver_dir" not in mon and "run_report" not in mon  # nothing points at a deleted folder
+    assert ".fetch-" not in json.dumps(s) + json.dumps(out) + Path(out["details"]).read_text()
+    assert mon["output_dir"] == str(outdir) and mon["delivered"] == report()["delivered"]
+
+
+@pytest.fixture
+def remote(peg_run, monkeypatch, tmp_path):  # noqa: F811
+    """A run launched on the ssh host maxwell."""
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    monkeypatch.setattr(PD, "RUN", Fake(tmp_path))
+    run_steps(peg_run, "prepare", "copy", "launch")
+    return peg_run
+
+
+class ScpFails(Host):
+    """The scp whose source ends with `name` fails, `times` times."""
+
+    def __init__(self, *a, name="deliver", times=1, err="scp: Connection closed\n", **kw):
+        super().__init__(*a, **kw)
+        self.name, self.times, self.err = name, times, err
+
+    def __call__(self, cmd, timeout=600):
+        if cmd[0] == "scp" and cmd[-2].endswith("/" + self.name) and self.times:
+            self.times -= 1
+            self.calls.append(cmd)
+            return 255, "", self.err
+        return super().__call__(cmd, timeout)
+
+
+@pytest.mark.parametrize("name", ["run-report.json", "deliver"])
+def test_a_failed_fetch_is_reported_and_not_a_success(remote, monkeypatch, capsys, name):
+    host = ScpFails([ALL], collect=report(), name=name)
+    before = state(remote)
+    work = before["pegasus"]["work_dir"]
+    monkeypatch.setattr(PM, "RUN", host)
+    c = Clock()
+    code = monitor.main(["poll", "--run", str(remote)], clock=c, sleep=c.sleep)
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2 and out["ok"] is False and "result" not in out
+    assert f"scp from maxwell:{work}/{name} failed" in out["error"] and "scp: Connection closed" in out["error"]
+    # not marked succeeded (or failed): still at monitor, nothing recorded, no outputs/
+    s = state(remote)
+    assert s["stage"] == "monitor" and s.get("monitor") == before.get("monitor") and s["history"] == before["history"]
+    outdir = Path(s["execution"]["dir"]) / "outputs"
+    assert not outdir.exists() and not list(outdir.parent.glob(".fetch-*"))
+    # polling again retries the copy
+    out = poll(remote, host, monkeypatch)
+    assert out["result"] == "success" and state(remote)["stage"] == "finalize"
+    assert (outdir / "results" / "word_count_5.json").is_file()
+
+
+@pytest.mark.parametrize("err,login", [
+    ("me@maxwell: Permission denied (publickey,keyboard-interactive).\nscp: Connection closed", True),
+    ("me@maxwell: Permission denied (publickey,password).", True),
+    ("Host key verification failed.", True),
+    ("ssh: connect to host maxwell port 22: Connection refused", True),
+    ("Connection closed by 10.0.0.1 port 22", True),
+    ("Control socket connect(/Users/me/.ssh/cm-me@maxwell:22): Connection refused", True),
+    ("mux_client_request_session: read from master failed: Broken pipe", True),
+    ("scp: /h/work/deliver: Permission denied", False),  # the file's, not the login's
+    ("scp: /h/work/deliver: No such file or directory", False),
+    ("scp: write local \"x\": No space left on device", False)])
+def test_a_failed_fetch_says_to_log_in_when_the_connection_is_the_problem(remote, monkeypatch, err, login):
+    with pytest.raises(PM.InputError) as e:
+        poll(remote, ScpFails([ALL], collect=report(), err=err), monkeypatch)
+    assert ("; log in once with: ssh maxwell true). They are still on maxwell" in str(e.value)) is login
+    assert str(e.value).endswith("They are still on maxwell; run the monitor again to retry")
+    assert state(remote)["stage"] == "monitor"
+
+
+NO_LOGIN = "me@maxwell: Permission denied (publickey,keyboard-interactive).\n"
+
+
+@pytest.mark.parametrize("step,match", [
+    ("preflight", "pegasus-version"), ("copy", "cd && pwd"), ("copy", "scp"), ("launch", " image "),
+    ("launch", " submit "), ("status", " status "), ("collect", " collect "), ("fetch", "scp")],
+    ids=["preflight", "copy (ssh)", "copy (scp)", "image", "launch", "status", "collect", "fetch"])
+def test_every_step_says_to_log_in_when_ssh_cannot(peg_run, monkeypatch, tmp_path, step, match):  # noqa: F811
+    """The one hint is added where every step's ssh and scp commands run (hostcmd.on, hostcmd.scp)."""
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    fake, lost = Fake(tmp_path), []
+
+    def losing(inner):
+        def runner(cmd, timeout=600):
+            if cmd[0] in ("ssh", "scp") and (cmd[0] == match or match in cmd[-1]):
+                lost.append(cmd)
+                return 255, "", NO_LOGIN
+            return inner(cmd, timeout)
+        return runner
+    monkeypatch.setattr(PD, "RUN", fake)
+    if step == "preflight":
+        monkeypatch.setattr(PD, "RUN", losing(fake))
+        said = "\n".join(PD.preflight(str(peg_run))["problems"])
+    elif step in ("copy", "launch"):
+        run_steps(peg_run, *(["prepare"] if step == "copy" else ["prepare", "copy"]))
+        monkeypatch.setattr(PD, "RUN", losing(fake))
+        out = PD.step(str(peg_run), step, confirmed=True)
+        assert out["ok"] is False and state(peg_run)["stage"] == "deploy"
+        said = out["error"]
+    else:
+        run_steps(peg_run, "prepare", "copy", "launch")
+        with pytest.raises(PM.InputError) as e:
+            poll(peg_run, losing(Host([ALL], collect=report())), monkeypatch)
+        said = str(e.value)
+        assert state(peg_run)["stage"] == "monitor"
+    assert len(lost) == 1 and said.count("; log in once with: ssh maxwell true") == 1 and "Permission denied" in said
+
+
+# the exact text (exit 255) after `ssh -O exit maxwell`, with ProxyJump
+TIMED_OUT = "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out\n"
+TIMEOUT_HINT = ("; log in once with: ssh maxwell true; if that also times out, check your network or whether "
+                "maxwell is up")
+
+
+def test_a_closed_connection_through_a_jump_host_says_to_log_in(remote, monkeypatch):
+    def runner(cmd, timeout=600):
+        assert cmd[0] == "ssh"
+        return 255, "", TIMED_OUT
+    with pytest.raises(PM.InputError) as e:
+        poll(remote, runner, monkeypatch)
+    assert str(e.value).endswith(f"(exit 255): {TIMED_OUT.rstrip()}{TIMEOUT_HINT}")
+    assert state(remote)["stage"] == "monitor"
+
+
+@pytest.mark.parametrize("err", [
+    TIMED_OUT, *TIMED_OUT.splitlines(),
+    "ssh: connect to host maxwell port 22: Operation timed out\n",  # no jump host: macOS, then Linux
+    "ssh: connect to host maxwell port 22: Connection timed out\n"],
+    ids=["both lines", "banner", "port", "direct (macOS)", "direct (Linux)"])
+def test_each_timeout_line_gets_the_hint_from_ssh_and_scp(err):
+    def runner(cmd, timeout):
+        return 255, "", err
+    assert hostcmd.on("maxwell", "x", runner=runner)[2] == err.rstrip() + TIMEOUT_HINT
+    assert hostcmd.scp("maxwell", ["a"], "maxwell:b", runner=runner)[2] == err.rstrip() + TIMEOUT_HINT
+
+
+def test_a_files_timeout_is_not_a_login_problem():
+    err = "scp: /nfs/work/deliver: Connection timed out"
+    assert hostcmd.scp("maxwell", ["maxwell:a"], "b", runner=lambda c, timeout: (1, "", err))[2] == err
+
+
+def test_a_remote_commands_own_error_is_not_a_login_problem():
+    refused = "Failed to connect to schedd: Connection refused"
+    assert hostcmd.on("maxwell", "condor_q", runner=lambda c, timeout: (1, "", refused)) == (1, "", refused)
+    assert hostcmd.on(None, "condor_q", runner=lambda c, timeout: (255, "", refused)) == (255, "", refused)
+    assert hostcmd.on("maxwell", "x", runner=lambda c, timeout: (255, "", refused))[2].endswith("ssh maxwell true")
+
+
+def test_a_failed_run_that_delivered_nothing_is_a_failure_not_a_fetch_error(remote, monkeypatch):
+    """The host has no deliver/ folder then, so it is not fetched."""
+    bad = st("failure", done=["generate_text"], failed=["split"], exit_=1)
+    host = ScpFails([bad], collect=report("failure (DAGMan status 1)", delivered=[], missing=["word_count_1.json"]), times=99)
+    out = poll(remote, host, monkeypatch)
+    assert out["result"] == "failure" and state(remote)["stage"] == "stopped"
+    assert [c[-2].rsplit("/", 1)[1] for c in host.calls if c[0] == "scp"] == ["run-report.json"]
+    assert (Path(state(remote)["execution"]["dir"]) / "outputs" / "FAILED.txt").is_file()
+
+
+def test_a_remote_recheck_fills_outputs_in_without_overwriting(remote, monkeypatch, tmp_path):
+    """Failed first, then re-checked: an edited file stays and is reported, a deleted one comes back, and
+    a result/ folder from before stays as it was."""
+    run_dir = Path(state(remote)["execution"]["dir"])
+    (run_dir / "result" / "deliver").mkdir(parents=True)
+    (run_dir / "result" / "deliver" / "old.json").write_text("old")
+    some = [f"results/word_count_{i}.json" for i in (1, 2, 3)]
+    bad = st("failure", done=["generate_text"], failed=["reduce__4"], exit_=1)
+    out = poll(remote, Host([bad], collect=report("failure (DAGMan status 1)", delivered=some, missing=["word_count_4.json"])),
+               monkeypatch)
+    outputs = run_dir / "outputs"
+    assert out["result"] == "failure" and (outputs / "FAILED.txt").is_file()
+    (outputs / "results" / "word_count_1.json").write_text("edited by hand")
+    (outputs / "results" / "word_count_2.json").unlink()
+    runstate.update(remote, lambda s: s.update(stage="monitor"))  # what /curate-monitor's begin does
+    out = poll(remote, Host([ALL], collect=report()), monkeypatch)
+    assert out["result"] == "success" and out["rechecked"] == "failure"
+    assert (outputs / "results" / "word_count_1.json").read_text() == "edited by hand"
+    assert all((outputs / "results" / f"word_count_{i}.json").read_text() == "x" for i in (2, 3, 4, 5))
+    skipped = state(remote)["monitor"]["output_skipped"]
+    assert [x["path"] for x in skipped] == ["results/word_count_1.json"]
+    assert any(l.startswith("! 1 file(s) not copied") and "word_count_1.json" in l for l in out["lines"])
+    status = {f["path"]: f["status"] for f in json.loads((outputs / "manifest.json").read_text())["files"]}
+    assert status == {"results/word_count_2.json": "added", "results/word_count_3.json": "kept",
+                      "results/word_count_4.json": "added", "results/word_count_5.json": "added"}
+    assert not (outputs / "FAILED.txt").exists() and not list(run_dir.glob(".fetch-*"))
+    assert [p.name for p in (run_dir / "result").rglob("*") if p.is_file()] == ["old.json"]
+
+
+def test_a_fetch_folder_left_by_a_killed_monitor_is_removed(remote, monkeypatch):
+    run_dir = Path(state(remote)["execution"]["dir"])
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (run_dir / f".fetch-{gone.pid}" / "deliver").mkdir(parents=True)
+    (run_dir / f".fetch-{os.getppid()}").mkdir()  # another monitor's, still running
+    assert poll(remote, Host([ALL], collect=report()), monkeypatch)["result"] == "success"
+    assert [p.name for p in run_dir.glob(".fetch-*")] == [f".fetch-{os.getppid()}"]
 
 
 # ── monitor.py dispatch ──

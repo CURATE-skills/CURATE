@@ -8,6 +8,7 @@ modules, as in a terminal.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -52,10 +53,48 @@ def run(cmd, timeout=600):
 
 
 def on(host, command: str, runner=run, timeout=600):
-    """A shell command here (host None), or on `host` over ssh."""
+    """A shell command here (host None), or on `host` over ssh. When ssh itself could not log in (its
+    exit 255; any other code is the command's), the error text ends with what to do (with_hint)."""
     if host is None:
         return runner(["sh", "-c", command], timeout=timeout)
-    return runner(["ssh", *SSH_OPTS, host, command], timeout=timeout)
+    code, out, err = runner(["ssh", *SSH_OPTS, host, command], timeout=timeout)
+    return code, out, with_hint(host, err) if code == 255 else err
+
+
+def scp(host, sources, dest, runner=run, timeout=600):
+    """Copy folders or files to or from `host` (one side written <host>:<path>), with on()'s hint."""
+    code, out, err = runner(["scp", "-r", "-q", *SSH_OPTS, *map(str, sources), str(dest)], timeout=timeout)
+    return code, out, with_hint(host, err) if code != 0 else err
+
+
+# ssh's own errors when there is no usable connection or login. "Permission denied (publickey,...)" is
+# ssh's; a file's "Permission denied" (no list of methods) is not a login problem.
+NO_LOGIN = re.compile(r"permission denied \(|host key verification failed|connection (refused|closed|reset)"
+                      r"|control ?(socket|path)|mux_client", re.I)
+# With ProxyJump, a closed shared connection shows up as a timeout: the jump host gets no login, so
+# ssh waits for the host's banner. Without a jump host, connecting itself times out ("Operation timed
+# out" on macOS, "Connection timed out" on Linux). Only ssh's own wording: a file's "Connection timed
+# out" (a network disk) is not a login problem.
+TIMED_OUT = re.compile(r"timed out during banner exchange|connection to \S+ port \d+ timed out"
+                       r"|connect to host \S+ port \d+: (operation|connection) timed out", re.I)
+
+
+def no_login(err) -> bool:
+    """ssh/scp failed because it could not connect or log in without a prompt."""
+    return bool(NO_LOGIN.search(err or "") or TIMED_OUT.search(err or ""))
+
+
+def login_hint(host, err="") -> str:
+    """What to do; after a timeout (`err`), also what else it can be."""
+    hint = f"log in once with: ssh {host} true"
+    if TIMED_OUT.search(err or ""):
+        hint += f"; if that also times out, check your network or whether {host} is up"
+    return hint
+
+
+def with_hint(host, err) -> str:
+    """`err`, with the login hint on its last line when the connection is the problem."""
+    return f"{err.rstrip().rstrip('.')}; {login_hint(host, err)}" if no_login(err) else err
 
 
 def tail(text, n=8) -> str:

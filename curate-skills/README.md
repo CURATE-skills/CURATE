@@ -47,15 +47,19 @@ git clone https://github.com/CURATE-skills/CURATE.git
 ```
 
 The plugin is the `curate-skills/` folder inside the clone. Add an alias to `~/.zshrc` (or
-`~/.bashrc`), with the **absolute** path to that folder, then open a new terminal:
+`~/.bashrc`), with the **absolute** path to that folder (twice), then open a new terminal:
 
 ```bash
-alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --plugin-dir /absolute/path/to/CURATE/curate-skills'
+alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir /absolute/path/to/CURATE/curate-skills --plugin-dir /absolute/path/to/CURATE/curate-skills'
 ```
 
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` is required: generation spawns one subagent per function
 and must wait for each; with background tasks on, the session stalls after every function. The
 variable also turns off background Bash commands and Ctrl+B for that session.
+
+`--add-dir` gives Claude access to the plugin folder, so it can read the stage guides there without
+asking each time. Keep it before `--plugin-dir`: it takes a list of folders, so text typed right
+after it would be read as one.
 
 Start Claude Code with `curate` in the folder where you want the run's files, then check the
 setup:
@@ -251,53 +255,71 @@ later; check with `pegasus-version`), HTCondor, Docker (usable by your user: `do
 works without sudo), a writable home folder (step images go in `~/curate-images/`), and a
 `python3` that can import `Pegasus.api` and `yaml` with `PYTHONPATH=$(pegasus-config --python)`.
 For another host: ssh login that doesn't ask for anything while CURATE runs (`ssh <host> true`
-just works; if yours asks for a password or Duo, see the ssh setup below). Only the Docker runtime
+just works; if yours asks for a password or Duo, see step 1 below). Only the Docker runtime
 is supported; Apptainer/Singularity is not.
 
-**Running from a laptop.** Set `CURATE_PEGASUS_HOST` to the Pegasus host (e.g. `maxwell`). The
-laptop needs no Docker and no Pegasus: it builds the workflow folder and one Dockerfile per image
-at prepare, copies the run over ssh, and the host builds the images at launch, as your user there,
-into your own `~/curate-images/`. Images are not shared between users: another user's first run
-builds its own.
+**Running from a laptop.** The laptop needs no Docker and no Pegasus: it builds the workflow folder
+and one Dockerfile per image at prepare, copies the run over ssh, and the host builds the images at
+launch, as your user there, into your own `~/curate-images/`. Images are not shared between users:
+another user's first run builds its own. Set it up in this order:
 
-**ssh setup for a host that asks for a password or Duo.** Let ssh keep one connection open and
-share it, in the laptop's `~/.ssh/config`. This example is for Oregon State users (replace `<user>`);
-for another site, use your own host names. Off campus, `maxwell` is reached through the jump host
-`osu-access`; leave out `ProxyJump` if your host needs none.
+1. **ssh config**, for a host that asks for a password or Duo (skip to step 3 if an ssh key logs you in
+   without asking anything). Let ssh keep one connection open and share it, in the laptop's
+   `~/.ssh/config`. This example is for Oregon State users (replace `<user>`); for another site, use
+   your own host names. Off campus, `maxwell` is reached through the jump host `osu-access`; leave
+   out `ProxyJump` if your host needs none.
 
-```
-Host osu-access
-    HostName access.engr.oregonstate.edu
-    User <user>
-Host maxwell
-    HostName maxwell.eecs.oregonstate.edu
-    User <user>
-    ProxyJump osu-access
-    ControlMaster auto
-    ControlPath ~/.ssh/cm-%r@%h:%p
-    ControlPersist 3h
-```
+   ```
+   Host osu-access
+       HostName access.engr.oregonstate.edu
+       User <user>
+   Host maxwell
+       HostName maxwell.eecs.oregonstate.edu
+       User <user>
+       ProxyJump osu-access
+       ControlMaster auto
+       ControlPath ~/.ssh/cm-%r@%h:%p
+       ControlPersist 3h
+   ```
 
-Once per session, before starting CURATE, run `ssh maxwell true` in a terminal and log in (password
-+ Duo). The connection stays open until it has been unused for 3 hours, and CURATE's ssh and scp
-commands reuse it. They never ask for a password (`BatchMode`): without an open connection they fail at once.
-If that happens, run `ssh maxwell true` again and repeat the step.
+2. **Log in once per session**, in a terminal, before starting CURATE (password + Duo):
+
+   ```bash
+   ssh maxwell true
+   ```
+
+   The connection stays open until it has been unused for 3 hours, and CURATE's ssh and scp commands
+   reuse it. They never ask for a password (`BatchMode`): without an open connection they fail
+   (through a jump host, after a timeout of about 10 seconds) and say
+   `log in once with: ssh maxwell true`. Do that, then repeat the step.
+3. **The host and the alias.** Put `CURATE_PEGASUS_HOST=maxwell` in `~/.config/curate/.env` (next
+   section), and start Claude Code with the alias from [Install](#install), which has `--add-dir`:
+
+   ```bash
+   alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir /absolute/path/to/CURATE/curate-skills --plugin-dir /absolute/path/to/CURATE/curate-skills'
+   ```
+
+4. **Check**, in a `curate` session in the project's folder: `/curate-skills:curate-doctor --pegasus`.
+   Its `ssh` line says whether the login uses the shared connection or a key.
+5. **First run:** `/curate-skills:curate <your sketch>`, and at Gate 4 choose
+   **approve & run on Pegasus** ([Run](#4-run)). To run a version made on another
+   machine, see "Copying a version" in [Where files live](#where-files-live).
 
 ### 2. Settings
-In `~/.config/curate/.env` (see `.env.template`; none are secrets):
+In `~/.config/curate/.env` (if you have none yet, create it with the command in
+[Settings file](#2-settings-file); none of these are secrets):
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `CURATE_PEGASUS_HOST` | this machine | an ssh host to run on instead |
 | `CURATE_PEGASUS_RUNTIME` | `docker` | only `docker` is supported |
 
-There is no image setting: images come from the workflow (below). An old `CURATE_PEGASUS_IMAGE`
-line is ignored, with one warning from doctor and the Pegasus preflight; delete it.
+There is no image setting: images come from the workflow (below).
 
 ```
 /curate-skills:curate-doctor --pegasus
 ```
-checks them: Pegasus, its Python API, HTCondor, that your user can run Docker, and that
+checks them: the ssh login, Pegasus, its Python API, HTCondor, that your user can run Docker, and that
 `~/curate-images/` is writable, here or over ssh.
 
 **Auto mode** blocks the Pegasus run after its first step, as for deploy; the run offers to add
@@ -386,12 +408,15 @@ In the folder you started in (the project):
     afterwards (`workflow.yml` in CWL with `s:identifier`, `s:version` and `curate:content_hash`;
     `inputs.yml`; `functions/`), and `approved.json` (the spec Gate 4 approved, checked against the
     version whenever it is read, so `--start-at deploy --workflow` can run it again).
+    `inputs.yml` is part of the version: if it was edited, the deploy is refused; make a new
+    version instead (versions published before its hash was recorded are not checked). Giving one run its own
+    input values is a later feature.
   - `workflows/<name>-v<N>/runs/<run-id>/`: one run of it, `<name>-v<N>/<run-id>`: its own
     `state.json`, the target's `bundle/` (built from the version once the target is chosen),
     `manifest.json` (the version's hash, the CURATE version, the target, the bundle's hash),
     `deploy/` (FaaSr's deploy copy), `deploy-log.jsonl` (every path a deploy step wrote, here, on
-    GitHub, in S3 or on a Pegasus host), `logs/`, `monitor-report.md`, Pegasus's `work/` and
-    `result/`, and **`outputs/`, the run's results folder**: Pegasus copies the delivered files
+    GitHub, in S3 or on a Pegasus host), `logs/`, `monitor-report.md`, Pegasus's `work/`
+    (with an ssh host it is on that host), and **`outputs/`, the run's results folder**: Pegasus copies the delivered files
     there when the workflow finishes; for FaaSr, `monitor.py download-outputs --run <run>` copies
     the same files from S3 to the same paths (a later download fills in what was missing and never
     overwrites). Either way `outputs/manifest.json` records the run, target and result, and each
@@ -402,6 +427,19 @@ In the folder you started in (the project):
     of each run, `outputs/` (but not `outputs/_all/`) and `monitor-report.md`, and ignores the rest of each run (bundle,
     work folders, logs, deploy copies, state files), so you can commit `workflows/` and move it
     between machines. CURATE never rewrites it once it exists; edit it freely.
+  - **Copying a version to another project or machine:** copy its folder into that project's
+    `workflows/`, **without `runs/`**, then deploy it there with `--start-at deploy --workflow`:
+    ```bash
+    mkdir -p workflows
+    rsync -a --exclude runs maxwell:<project>/workflows/<name>-v<N> workflows/
+    ```
+    Nothing in the version names a folder of the old machine, and `approved.json` has the spec. Its
+    runs do (their `state.json` has full paths), so a copied run can't be monitored or resumed; its
+    `outputs/` are ordinary files you can copy anywhere. If `workflows/` has no `.curate-workflows` yet, the
+    first deploy adds it, as long as the folder holds only versions. Don't copy over a version with
+    the same name: versions are numbered per project and catalog. The session stays in the old
+    project, so changing the workflow (a new version with `--from-run`) is done there. A version without an
+    `approved.json` (published before it existed) can only be deployed from the project that made it.
 - `.curate/sessions/<session_id>/`: a /curate session's state (`state.json`), one folder per
   function (spec, code, test data, stub-test log), gate history, and `draft/` (the workflow draft
   emit writes and Gate 4 approves: `workflow.yml`, `inputs.yml`, `functions/`). Add `.curate/` to

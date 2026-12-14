@@ -130,6 +130,26 @@ def claim_workflows_root(project) -> Path:
         raise IdError(f"{root} exists and is not CURATE's (it has no {WORKFLOWS_MARKER} file), so CURATE does not "
                       "publish into it. Rename or move that folder, or, if it is CURATE's own folder whose marker "
                       f"was removed, put back an empty {WORKFLOWS_MARKER} file in it")
+    _mark(root)
+    return root
+
+
+def unmarked_problem(project) -> str | None:
+    """Why <project>/workflows/, which has no marker, cannot be taken for CURATE's, or None if it can:
+    a version copied here by hand comes without the marker, so the folder is CURATE's if it holds only
+    version folders (hidden files aside)."""
+    root = workflows_root(project)
+    other = sorted(p.name for p in root.iterdir() if not p.name.startswith(".")
+                   and not (WORKFLOW_ID.match(p.name) and (p / "workflow.yml").is_file()))
+    if not other:
+        return None
+    return (f"{root} has no {WORKFLOWS_MARKER} file, and it holds more than workflow versions "
+            f"({', '.join(other[:5])}{', ...' if len(other) > 5 else ''}), so CURATE does not use it. Move those out of "
+            f"it, or copy the version into another project; if the folder is CURATE's own, put an empty "
+            f"{WORKFLOWS_MARKER} file in it")
+
+
+def _mark(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     marker = root / WORKFLOWS_MARKER
     if not marker.is_file():
@@ -137,7 +157,13 @@ def claim_workflows_root(project) -> Path:
     ignore = root / ".gitignore"
     if not ignore.exists():  # written once; a .gitignore the user wrote or edited is never touched
         ignore.write_text(GITIGNORE_TEXT)
-    return root
+
+
+def adopt_workflows_root(project) -> None:
+    """Mark a <project>/workflows/ that holds only versions (copied here by hand) as CURATE's."""
+    if (problem := unmarked_problem(project)):
+        raise IdError(problem)
+    _mark(workflows_root(project))
 
 
 def version_dir(project, wid: str) -> Path:
@@ -246,6 +272,13 @@ def tree_hash(folder, skip=()) -> str:
 def version_hash(folder) -> str:
     """A version folder's hash: everything except its runs and approved.json."""
     return tree_hash(folder, skip=VERSION_SKIP)
+
+
+def inputs_sha256(folder) -> str | None:
+    """The hash of a version's inputs.yml (None: it has none). The content hash does not cover that file."""
+    import hashlib
+    f = Path(folder) / "inputs.yml"
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
 
 
 def read_approved(folder) -> dict | None:
@@ -370,8 +403,8 @@ def plan_publish(draft, name: str, project, catalog=None) -> dict:
 def publish(draft, name: str, project, version: int, approved_hash: str, approved: dict | None = None) -> dict:
     """Copy an approved draft to workflows/<name>-v<version>/ atomically and add its identity.
     Refuses a draft whose tree hash is not the approved one, and an existing version folder.
-    `approved` (what Gate 4 approved: the spec, its run) goes in approved.json, outside the version
-    hash, so a version carries what a later deploy needs to build it, wherever it is moved."""
+    `approved` (what Gate 4 approved: the spec, its run) goes in approved.json with the hash of
+    inputs.yml, outside the version hash, so a version carries what a later deploy needs to build it, wherever it is moved."""
     import yaml
     draft = Path(draft)
     got = tree_hash(draft)
@@ -398,8 +431,8 @@ def publish(draft, name: str, project, version: int, approved_hash: str, approve
     (tmp / "workflow.yml").write_text(yaml.safe_dump(ordered, sort_keys=False, default_flow_style=False,
                                                      allow_unicode=True))
     if approved is not None:
-        (tmp / APPROVED).write_text(json.dumps({**approved, "workflow_id": wid, "content_hash": ch},
-                                               indent=2, sort_keys=True) + "\n")
+        (tmp / APPROVED).write_text(json.dumps({**approved, "workflow_id": wid, "content_hash": ch,
+                                                "inputs_sha256": inputs_sha256(tmp)}, indent=2, sort_keys=True) + "\n")
     try:
         os.rename(tmp, dest)  # atomic on one file system; fails if dest appeared meanwhile
     except OSError:
