@@ -328,6 +328,35 @@ def test_every_step_says_to_log_in_when_ssh_cannot(peg_run, monkeypatch, tmp_pat
     assert len(lost) == 1 and said.count("; log in once with: ssh maxwell true") == 1 and "Permission denied" in said
 
 
+# the exact text (exit 255) after `ssh -O exit maxwell`, with ProxyJump
+TIMED_OUT = "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out\n"
+TIMEOUT_HINT = ("; log in once with: ssh maxwell true; if that also times out, check your network or whether "
+                "maxwell is up")
+
+
+def test_a_closed_connection_through_a_jump_host_says_to_log_in(remote, monkeypatch):
+    def runner(cmd, timeout=600):
+        assert cmd[0] == "ssh"
+        return 255, "", TIMED_OUT
+    with pytest.raises(PM.InputError) as e:
+        poll(remote, runner, monkeypatch)
+    assert str(e.value).endswith(f"(exit 255): {TIMED_OUT.rstrip()}{TIMEOUT_HINT}")
+    assert state(remote)["stage"] == "monitor"
+
+
+@pytest.mark.parametrize("err", [TIMED_OUT, *TIMED_OUT.splitlines()], ids=["both lines", "banner", "port"])
+def test_each_timeout_line_gets_the_hint_from_ssh_and_scp(err):
+    def runner(cmd, timeout):
+        return 255, "", err
+    assert hostcmd.on("maxwell", "x", runner=runner)[2] == err.rstrip() + TIMEOUT_HINT
+    assert hostcmd.scp("maxwell", ["a"], "maxwell:b", runner=runner)[2] == err.rstrip() + TIMEOUT_HINT
+
+
+def test_a_files_timeout_is_not_a_login_problem():
+    err = "scp: /nfs/work/deliver: Connection timed out"
+    assert hostcmd.scp("maxwell", ["maxwell:a"], "b", runner=lambda c, timeout: (1, "", err))[2] == err
+
+
 def test_a_remote_commands_own_error_is_not_a_login_problem():
     refused = "Failed to connect to schedd: Connection refused"
     assert hostcmd.on("maxwell", "condor_q", runner=lambda c, timeout: (1, "", refused)) == (1, "", refused)

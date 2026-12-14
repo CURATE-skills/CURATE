@@ -71,20 +71,28 @@ def scp(host, sources, dest, runner=run, timeout=600):
 # ssh's; a file's "Permission denied" (no list of methods) is not a login problem.
 NO_LOGIN = re.compile(r"permission denied \(|host key verification failed|connection (refused|closed|reset)"
                       r"|control ?(socket|path)|mux_client", re.I)
+# With ProxyJump, a closed shared connection shows up as a timeout: the jump host gets no login, so
+# ssh waits for the host's banner. Only ssh's own wording: a file's "Connection timed out" (a network
+# disk) is not a login problem.
+TIMED_OUT = re.compile(r"timed out during banner exchange|connection to \S+ port \d+ timed out", re.I)
 
 
 def no_login(err) -> bool:
     """ssh/scp failed because it could not connect or log in without a prompt."""
-    return bool(NO_LOGIN.search(err or ""))
+    return bool(NO_LOGIN.search(err or "") or TIMED_OUT.search(err or ""))
 
 
-def login_hint(host) -> str:
-    return f"log in once with: ssh {host} true"
+def login_hint(host, err="") -> str:
+    """What to do; after a timeout (`err`), also what else it can be."""
+    hint = f"log in once with: ssh {host} true"
+    if TIMED_OUT.search(err or ""):
+        hint += f"; if that also times out, check your network or whether {host} is up"
+    return hint
 
 
 def with_hint(host, err) -> str:
     """`err`, with the login hint on its last line when the connection is the problem."""
-    return f"{err.rstrip().rstrip('.')}; {login_hint(host)}" if no_login(err) else err
+    return f"{err.rstrip().rstrip('.')}; {login_hint(host, err)}" if no_login(err) else err
 
 
 def tail(text, n=8) -> str:

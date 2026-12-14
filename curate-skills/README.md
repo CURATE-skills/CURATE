@@ -289,8 +289,9 @@ another user's first run builds its own. Set it up in this order:
    ```
 
    The connection stays open until it has been unused for 3 hours, and CURATE's ssh and scp commands
-   reuse it. They never ask for a password (`BatchMode`): without an open connection they fail at
-   once and say `log in once with: ssh maxwell true`. Do that, then repeat the step.
+   reuse it. They never ask for a password (`BatchMode`): without an open connection they fail
+   (through a jump host, after a timeout of about 10 seconds) and say
+   `log in once with: ssh maxwell true`. Do that, then repeat the step.
 3. **The host and the alias.** Put `CURATE_PEGASUS_HOST=maxwell` in `~/.config/curate/.env` (next
    section), and start Claude Code with the alias from [Install](#install), which has `--add-dir`:
 

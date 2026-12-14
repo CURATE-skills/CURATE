@@ -647,8 +647,9 @@ def check_pegasus_host(r: Report, s: dict):
         if code != 0:
             if hostcmd.no_login(err):
                 fix = (("The shared connection does not answer" if shared else "No shared connection is open")
-                       + f": {hostcmd.login_hint(host)} (in a terminal; the README's Pegasus section has the ssh "
-                       "setup). With an ssh key instead, that command must work without asking anything.")
+                       + f": {hostcmd.login_hint(host, err)}. Run it in a terminal (the README's Pegasus "
+                       "section has the ssh setup). With an ssh key instead, that command must work without "
+                       "asking anything.")
             else:
                 fix = f"Check that `ssh {host} true` works in a terminal."
             r.add("pegasus", "ssh", "fail", f"cannot log in to {host} without a prompt ({_tail(err)}). {fix}")

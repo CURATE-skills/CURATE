@@ -136,6 +136,15 @@ def test_without_a_connection_doctor_says_to_log_in_once(monkeypatch, err, login
     assert status == "fail" and err in msg and "key-based" not in msg
     assert ("No shared connection is open: log in once with: ssh maxwell true" in msg) is login
     assert login or "Check that `ssh maxwell true` works" in msg
+    assert "times out" not in msg
+
+
+def test_doctor_explains_a_timeout_through_a_jump_host(monkeypatch):
+    err = "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out"
+    status, msg = ssh_row(monkeypatch, ssh_ok=False, err=err)
+    assert status == "fail" and "Connection to UNKNOWN port 65535 timed out" in msg
+    assert ("No shared connection is open: log in once with: ssh maxwell true; if that also times out, check your "
+            "network or whether maxwell is up. Run it in a terminal") in msg
 
 
 @pytest.mark.parametrize("key,answer,check", [
