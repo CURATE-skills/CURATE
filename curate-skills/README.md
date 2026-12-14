@@ -147,22 +147,56 @@ after its stage and prints the next command instead.
 | Rewrite all functions of a finished session | `/curate-skills:curate --start-at generate --from-run <session_id> --existing-code ignore` |
 | Run an approved version again | `/curate-skills:curate --start-at deploy --workflow <workflow-id>` (a new run of it; ends at Gate 5 with nothing to save) |
 | Start from other sources | `--from-bundle <folder>` (generate, emit) · `--from-file <file>` · `--sketch "<text>"` / `--sketch-file <file>` (skeleton) |
-| Rewind the same session | `/curate-skills:curate-<stage> --session <session_id>` |
-| Run one stage only | `/curate-skills:curate-<stage> --session <session_id>`. Stages: `skeleton`, `reuse`, `resolve`, `generate`, `emit`; finalize is `wda-finalize`. Deploy and monitor act on a run: `--run <workflow-id>/<run-id>` |
+| Rewind the same session, or run one stage only | `/curate-skills:curate-<stage> --session <session_id>` |
+| Deploy or monitor one run | `/curate-skills:curate-deploy --run <workflow-id>/<run-id>` (or `curate-monitor`) |
 
-A **session** is one `/curate` session (sketch to Gate 5); a **run** is one execution of a published
-version, named `<workflow-id>/<run-id>`. Session commands take `--session` (`--run`, the old name,
-still works); deploy and monitor take `--run`, and given a session id use its current run. An id
-that names both is refused: say `--session <id>` or `--run <workflow-id>/<run-id>`.
+Stages: `skeleton`, `reuse`, `resolve`, `generate`, `emit`, `deploy`, `monitor`; finalize is
+`wda-finalize`. Input formats: `references/stage-io.md`.
 
-- **New sessions and runs** copy only gate-approved results, never change the source, and ask "Start this run?" first.
+- A **session** is one `/curate` session, from sketch to Gate 5. Its commands take `--session`.
+- A **run** is one execution of a published version, named `<workflow-id>/<run-id>`. Deploy and
+  monitor take `--run`.
+- **New sessions and runs** copy only gate-approved results and never change the source. They ask
+  before starting.
 - **Rewinding** asks first. It costs one revision round and redoes that stage and every later one.
-- **Each stage** stops after its gate and prints the next command.
-- Input formats: `references/stage-io.md`.
+- **One stage on its own** stops after its gate and prints the next command.
+
+### Or just ask
+
+In a `curate` session, in the project's folder, you can ask in plain words. Claude finds the
+command, and asks before it starts a new session or run. Say "CURATE session": "my last session"
+alone can be taken for a Claude Code session.
+
+- "Resume my last CURATE session."
+- "Run the CURATE workflow corvallis-winter-weather-v2 again on Pegasus."
+- "Go back to Gate 2 in CURATE session `<session_id>`; I want to change the date range."
+- "Rewrite only the plot function of my last CURATE weather session."
+- "Redo CURATE session `<session_id>` with all functions written from scratch."
+
+A change you describe when starting ("rerun weather but change the plot") isn't carried into the
+session yet. Type it again at Gate 3 (functions), or at Gate 2 (files, packages, dates).
 
 ## Catalog
 
-`/curate-skills:curate-catalog where | list | search <q> | init | import <path> | export <dir>`
+The catalog holds the verified functions and workflows you saved at Gate 5.
+
+| To… | Command |
+|---|---|
+| See where it is and how much is in it | `/curate-skills:curate-catalog where` |
+| List the functions (or the workflows) | `/curate-skills:curate-catalog list` (`list --workflows`) |
+| Search the functions | `/curate-skills:curate-catalog search <query>` |
+| Create an empty one | `/curate-skills:curate-catalog init` |
+| Add entries from a folder or file | `/curate-skills:curate-catalog import <path>` |
+| Copy it to a folder | `/curate-skills:curate-catalog export <dir>` |
+
+### Or just ask your catalog
+
+Start with the command, then use plain words. Claude doesn't open the catalog without it.
+
+- `/curate-skills:curate-catalog what's in my catalog?`
+- `/curate-skills:curate-catalog which workflows have I saved?`
+- `/curate-skills:curate-catalog find functions that download NOAA data`
+- `/curate-skills:curate-catalog export my catalog to ~/backup`
 
 ## Deploy to FaaSr (optional)
 
