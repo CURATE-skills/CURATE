@@ -407,57 +407,57 @@ Then check the whole setup, here or over ssh:
 `! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/allow_deploy.py --pegasus`
 
 ### 3. How the images work
-- **The base image is part of the workflow.** Gate 2 shows it with the other assumptions
-  (default `python:3.13-slim`; a base named in your sketch is used instead). Ask for another one
-  there (if the name is refused, the base stays as it was); changing it later means a new version.
-  It is written into the version's `workflow.yml` (`DockerRequirement`); versions made before this
-  keep what they recorded (usually `python:3.12-slim`, the old default).
-- **Only public registry images** with a fixed tag (e.g. `python:3.12-slim`,
-  `ghcr.io/org/img:1.0`): no private registries, no tar files or local paths. The base's pip must be
-  allowed to install packages (not an "externally managed" system Python). If the host can't
-  download it, launch stops: "maxwell couldn't download base image X. Only public registry images
-  are supported." It never falls back to the default.
-- **Packages:** each function declares only pip packages, as plain names (no versions, extras or
-  URLs); Gate 3 flags anything else. Steps with the same set of packages share one image, built
-  `FROM` the base with one `pip install` line; a step with no packages gets the base on its own.
-  The workflow folder has one `images/<hash>/Dockerfile` per image.
-- **At launch** (on the Pegasus host), before anything is submitted: each image is reused from
-  `~/curate-images/<hash>.tar` if it exists, otherwise built (`docker build`, up to 30 minutes for
-  all of them) and checked: Python, pip, and that each declared package imports. Then each step's
-  function module is imported in its image, every launch: a module that imports an undeclared
-  package stops the run with "step S imports M, which isn't in its image; declare it and make a new
-  version". The first run of a version builds; later runs reuse. Launch and Gate 5 say how many were
-  built and reused, and list each image: its steps and its tar. If launch times out, the build may
-  still be running on the host; it's safe to run launch again.
-- **Files in `~/curate-images/`**, per image: `<hash>.tar` (the image Pegasus loads),
-  `<hash>.Dockerfile`, `<hash>.freeze` (`pip freeze` inside the image) and `<hash>.log` (the build
-  log; when an image can't be made, it starts with the time, the base and what failed, and includes
-  Docker's output, also when the base couldn't be downloaded). Nothing deletes them: to free space,
-  delete files there yourself (and the `curate-env:<hash>` tags with `docker image rm`); a later
-  launch rebuilds what it needs. Two launches at once build each image once (a lock per image).
-- **Known gap:** stub tests at Gate 3 run on your machine through uv and are not fully isolated
-  (your Python's user site-packages, `PYTHONPATH`, and parity mode can make a package available that
-  the function didn't declare). The import check at launch catches that before the run starts.
+
+- **Base image:** chosen at Gate 2, or named in your sketch (default `python:3.13-slim`). Changing it
+  later makes a new version. Versions made before this keep the base they recorded (usually
+  `python:3.12-slim`).
+- **Public registry images only**, with a fixed tag and a working `pip`. CURATE never falls back to another.
+- **One image per set of packages.** Steps and workflows with the same base and packages share it.
+- **Packages are plain pip names:** no versions, extras or URLs.
+- **Built or reused at launch**, on the Pegasus host, before anything is submitted.
+- **Import check:** at every launch, each function is imported in its image. A missing package stops the run.
+- **Pegasus only:** FaaSr keeps its own container and installs packages at run time, so library versions can differ.
+- **Known gap:** stub tests (Gate 3) aren't fully isolated and can miss an undeclared package. The import check catches it, unless the import is inside a function.
+
+Images live in your own `~/curate-images/` on the Pegasus host, created automatically:
+
+```text
+~/curate-images/
+├── <hash>.tar           the image
+├── <hash>.Dockerfile    how it was built
+├── <hash>.freeze        the installed package versions
+└── <hash>.log           the build log: look here if a build fails
+```
+
+CURATE never deletes these. To free space, delete files there, and Docker's copies with
+`docker image rm curate-env:<hash>`. A later launch rebuilds what it needs.
 
 ### 4. Run
-At Gate 4, choose **approve & run on Pegasus** (the label names the machine and how many images,
-from which base). Gate 4 shows a short summary (run name, jobs, images, deliverables), or why the
-workflow can't run on Pegasus (e.g. a conditional edge or a step with its own image).
-After a read-only preflight, it asks before each step:
-1. **Prepare:** builds the workflow folder from the approved version into
-   `workflows/<workflow-id>/runs/<run-id>/bundle/` (validated, with `manifest.json`); input
-   files, if the workflow needs any, are copied from a folder you name
-2. **Copy** (ssh host only): to `<host>:~/curate-runs/<workflow-id>/<run-id>/`
-3. **Launch:** builds or reuses the step images (above), then plans and submits to HTCondor and
-   returns; HTCondor runs the workflow, each step in its own image
+At Gate 4, choose **approve & run on Pegasus**. Gate 4 shows the jobs, images and results to expect,
+or why the workflow can't run on Pegasus. After a read-only preflight, it asks before each step:
 
-The monitor then follows it (as for FaaSr; it reads the Pegasus run folder recorded at launch, so
-it also works after a logout or reboot). When the workflow has finished, the results are in the
-run's `outputs/` (`results/`, `run-report.json`, and `FAILED.txt` if it failed: then the outputs are
-partial), then Gate 5. A re-check fills `outputs/` in and never overwrites a file; the Pegasus
-workflow is named after the version, and each run has its own folders. A run started with
-`--start-at deploy --from-run <session_id>` (or `--workflow <workflow-id>`) asks whether to deploy
-to FaaSr or run on Pegasus.
+1. **Prepare:** builds the workflow folder on this machine. If the workflow needs input files, you
+   name the folder that has them.
+2. **Copy** (ssh host only): copies it to `<host>:~/curate-runs/<workflow-id>/<run-id>/`.
+3. **Launch:** builds or reuses the images, then submits the workflow to HTCondor.
+
+The monitor then follows the run, as for FaaSr, and Gate 5 comes after success.
+
+- **Results** are in `workflows/<workflow-id>/runs/<run-id>/outputs/` when the workflow has finished.
+  If it failed, they are partial and `FAILED.txt` is there too.
+- **Launch timed out?** The first build can take long (the limit is 30 minutes). Run launch again; it's
+  safe.
+- **Logged out, or the monitor's time ran out?** The workflow keeps running. Use the monitor command
+  below to follow it again.
+- **Results can't be fetched** (e.g. the ssh connection closed)? The run stays at monitor. Don't launch
+  again. Log in with `ssh <host> true`, then:
+
+  ```
+  /curate-skills:curate-monitor --run <workflow-id>/<run-id>
+  ```
+
+- **Run a version again:** `/curate-skills:curate --start-at deploy --workflow <workflow-id>` asks
+  whether to use FaaSr or Pegasus.
 
 ## Settings
 
