@@ -274,6 +274,13 @@ def version_hash(folder) -> str:
     return tree_hash(folder, skip=VERSION_SKIP)
 
 
+def inputs_sha256(folder) -> str | None:
+    """The hash of a version's inputs.yml (None: it has none). The content hash does not cover that file."""
+    import hashlib
+    f = Path(folder) / "inputs.yml"
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else None
+
+
 def read_approved(folder) -> dict | None:
     """The version's approved.json (the spec Gate 4 approved it with), or None (published before it)."""
     try:
@@ -396,8 +403,8 @@ def plan_publish(draft, name: str, project, catalog=None) -> dict:
 def publish(draft, name: str, project, version: int, approved_hash: str, approved: dict | None = None) -> dict:
     """Copy an approved draft to workflows/<name>-v<version>/ atomically and add its identity.
     Refuses a draft whose tree hash is not the approved one, and an existing version folder.
-    `approved` (what Gate 4 approved: the spec, its run) goes in approved.json, outside the version
-    hash, so a version carries what a later deploy needs to build it, wherever it is moved."""
+    `approved` (what Gate 4 approved: the spec, its run) goes in approved.json with the hash of
+    inputs.yml, outside the version hash, so a version carries what a later deploy needs to build it, wherever it is moved."""
     import yaml
     draft = Path(draft)
     got = tree_hash(draft)
@@ -424,8 +431,8 @@ def publish(draft, name: str, project, version: int, approved_hash: str, approve
     (tmp / "workflow.yml").write_text(yaml.safe_dump(ordered, sort_keys=False, default_flow_style=False,
                                                      allow_unicode=True))
     if approved is not None:
-        (tmp / APPROVED).write_text(json.dumps({**approved, "workflow_id": wid, "content_hash": ch},
-                                               indent=2, sort_keys=True) + "\n")
+        (tmp / APPROVED).write_text(json.dumps({**approved, "workflow_id": wid, "content_hash": ch,
+                                                "inputs_sha256": inputs_sha256(tmp)}, indent=2, sort_keys=True) + "\n")
     try:
         os.rename(tmp, dest)  # atomic on one file system; fails if dest appeared meanwhile
     except OSError:

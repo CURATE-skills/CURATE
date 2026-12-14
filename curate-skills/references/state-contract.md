@@ -20,7 +20,9 @@ IDs: `YYYYMMDD-HHMMSS-<4 hex>` for both (older sessions: `YYYYMMDD-HHMMSS-<words
   workflows/                       CURATE's (marked by .curate-workflows; an unmarked folder is refused)
     .gitignore                     written once: keeps versions and each run's outputs/ (not outputs/_all/) and monitor-report.md
     <workflow-id>/                 a published version, never edited: workflow.yml, inputs.yml, functions/
-      approved.json                what Gate 4 approved (the spec); outside the version hash, checked on read
+      approved.json                what Gate 4 approved (the spec) and inputs_sha256, the hash of inputs.yml (absent in
+                                   versions published before it was recorded: not checked); outside the
+                                   version hash, checked on read
       runs/<run-id>/               a run: state.json, manifest.json, bundle/, deploy/, deploy-log.jsonl,
                                    logs/, monitor-report.md, outputs/ (its results folder)
   .curate/

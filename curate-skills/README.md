@@ -386,6 +386,9 @@ In the folder you started in (the project):
     afterwards (`workflow.yml` in CWL with `s:identifier`, `s:version` and `curate:content_hash`;
     `inputs.yml`; `functions/`), and `approved.json` (the spec Gate 4 approved, checked against the
     version whenever it is read, so `--start-at deploy --workflow` can run it again).
+    `inputs.yml` is part of the version: if it was edited, the deploy is refused; make a new
+    version instead (versions published before its hash was recorded are not checked). Giving one run its own
+    input values is a later feature.
   - `workflows/<name>-v<N>/runs/<run-id>/`: one run of it, `<name>-v<N>/<run-id>`: its own
     `state.json`, the target's `bundle/` (built from the version once the target is chosen),
     `manifest.json` (the version's hash, the CURATE version, the target, the bundle's hash),

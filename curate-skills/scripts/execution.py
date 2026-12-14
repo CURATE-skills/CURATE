@@ -195,7 +195,8 @@ def approved_from_version(version_dir: Path, wid: str) -> dict | None:
     approved.json is outside the version hash, so it is checked on every read: it must name this
     version, record its content hash, hold the spec whose hash it records, and that spec must build
     exactly this version. Raises ExecutionError otherwise: an edited
-    approved.json never changes what gets built."""
+    approved.json never changes what gets built. inputs.yml must be the published one too (not
+    checked for a version published before its hash was recorded)."""
     a = ids.read_approved(version_dir)
     if a is None:
         if (Path(version_dir) / ids.APPROVED).exists():
@@ -223,6 +224,8 @@ def approved_from_version(version_dir: Path, wid: str) -> dict | None:
         raise ExecutionError(f"{wid}/{ids.APPROVED} does not match the version ({'; '.join(problems)}): it was "
                              "changed after publishing, so it is not used. Restore it, or deploy from the session that "
                              "approved the version: --start-at deploy --from-run <run_id>")
+    if "inputs_sha256" in a and a["inputs_sha256"] != ids.inputs_sha256(version_dir):
+        raise ExecutionError(f"{wid}: this version's inputs.yml was edited; versions can't change, make a new version")
     return a
 
 

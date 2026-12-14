@@ -526,6 +526,41 @@ def test_an_unreadable_approved_json_is_refused(source_run, capsys):
     assert code == 2 and "cannot be read" in out["error"]
 
 
+@pytest.mark.parametrize("edit", ["changed", "removed"])
+def test_an_edited_inputs_yml_is_refused(source_run, capsys, edit):
+    """The content hash does not cover inputs.yml; approved.json has its hash."""
+    src = state(source_run)
+    vdir, project, wid = Path(src["version_dir"]), Path(src["project_dir"]), src["workflow_id"]
+    f = vdir / "inputs.yml"
+    assert ids.read_approved(vdir)["inputs_sha256"] == ids.inputs_sha256(vdir) is not None
+    published = f.read_text()
+    f.chmod(0o644)
+    if edit == "changed":
+        f.write_text(published + "# edited\n")
+    else:
+        f.unlink()
+    why = "this version's inputs.yml was edited; versions can't change, make a new version"
+    before = files(project)
+    code, out = start(capsys, source_run, "deploy", "--workflow", wid)
+    assert code == 2 and (why in out["error"] if edit == "changed" else "inputs" in out["error"]), out
+    assert files(project) == before
+    with pytest.raises(X.ExecutionError, match="inputs.yml was edited"):  # deploy.py update-deployment's check
+        X.approved_spec(project, wid, vdir)
+    f.write_text(published)  # put back as it was: fine again
+    assert start(capsys, source_run, "deploy", "--workflow", wid)[0] == 0
+
+
+def test_inputs_yml_of_a_version_without_a_recorded_hash_is_not_checked(source_run, capsys):
+    src = state(source_run)
+    vdir = Path(src["version_dir"])
+    _edit_approved(vdir, lambda a: a.pop("inputs_sha256"))  # as versions were published before
+    f = vdir / "inputs.yml"
+    f.chmod(0o644)
+    f.write_text(f.read_text() + "# edited\n")
+    code, out = start(capsys, source_run, "deploy", "--workflow", src["workflow_id"])
+    assert code == 0, out
+
+
 # ── locks: a session and its run written at the same time ──
 
 WRITER = """
