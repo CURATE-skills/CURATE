@@ -130,6 +130,26 @@ def claim_workflows_root(project) -> Path:
         raise IdError(f"{root} exists and is not CURATE's (it has no {WORKFLOWS_MARKER} file), so CURATE does not "
                       "publish into it. Rename or move that folder, or, if it is CURATE's own folder whose marker "
                       f"was removed, put back an empty {WORKFLOWS_MARKER} file in it")
+    _mark(root)
+    return root
+
+
+def unmarked_problem(project) -> str | None:
+    """Why <project>/workflows/, which has no marker, cannot be taken for CURATE's, or None if it can:
+    a version copied here by hand comes without the marker, so the folder is CURATE's if it holds only
+    version folders (hidden files aside)."""
+    root = workflows_root(project)
+    other = sorted(p.name for p in root.iterdir() if not p.name.startswith(".")
+                   and not (WORKFLOW_ID.match(p.name) and (p / "workflow.yml").is_file()))
+    if not other:
+        return None
+    return (f"{root} has no {WORKFLOWS_MARKER} file, and it holds more than workflow versions "
+            f"({', '.join(other[:5])}{', ...' if len(other) > 5 else ''}), so CURATE does not use it. Move those out of "
+            f"it, or copy the version into another project; if the folder is CURATE's own, put an empty "
+            f"{WORKFLOWS_MARKER} file in it")
+
+
+def _mark(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     marker = root / WORKFLOWS_MARKER
     if not marker.is_file():
@@ -137,7 +157,13 @@ def claim_workflows_root(project) -> Path:
     ignore = root / ".gitignore"
     if not ignore.exists():  # written once; a .gitignore the user wrote or edited is never touched
         ignore.write_text(GITIGNORE_TEXT)
-    return root
+
+
+def adopt_workflows_root(project) -> None:
+    """Mark a <project>/workflows/ that holds only versions (copied here by hand) as CURATE's."""
+    if (problem := unmarked_problem(project)):
+        raise IdError(problem)
+    _mark(workflows_root(project))
 
 
 def version_dir(project, wid: str) -> Path:

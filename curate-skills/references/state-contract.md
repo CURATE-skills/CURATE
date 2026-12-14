@@ -31,8 +31,11 @@ IDs: `YYYYMMDD-HHMMSS-<4 hex>` for both (older sessions: `YYYYMMDD-HHMMSS-<words
 Projects made before this layout keep versions and their runs in `.curate/workflows/` and sessions
 in `.curate/runs/`. Both are still used: a version there stays there and gets its new runs in its
 own `runs/` (`ids.version_dir`, `ids.execution_dir`). New versions, even of the same workflow, are
-published in `workflows/`. There is no move command yet, and moving a folder by hand breaks the
-full paths that states record (`version_dir`, `execution.dir`, a run's `session.dir`).
+published in `workflows/`. There is no move command yet: moving sessions or runs by hand breaks the
+full paths that states record (`version_dir`, `execution.dir`, a run's `session.dir`). A version
+alone (without `runs/`) records no paths and can be copied into another project's `workflows/`;
+`--start-at deploy --workflow` then checks its `approved.json` and, if `workflows/` has no marker and
+holds only versions, adds the marker and `.gitignore` (otherwise it refuses).
 
 **A session and its run.** When Gate 4 (or "Start this run?") opens a run, the run gets its own
 `state.json` (`kind: "execution"`, `session: {session_id, dir}`); the execution records `deploy`,

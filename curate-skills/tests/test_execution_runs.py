@@ -217,6 +217,113 @@ def test_a_version_without_approved_json_uses_the_run_that_approved_it(source_ru
     assert code == 2 and "--start-at deploy --from-run" in out["error"]
 
 
+# ── a version copied into another project ──
+
+@pytest.fixture
+def copied(source_run, tmp_path):
+    """(project, workflow id): the version alone in another project's workflows/, without runs/ or the marker."""
+    s = state(source_run)
+    other, wid = tmp_path / "laptop", s["workflow_id"]
+    shutil.copytree(s["version_dir"], other / "workflows" / wid, ignore=shutil.ignore_patterns("runs"))
+    return other, wid
+
+
+def start_in(project, capsys, wid, *extra):
+    return call(S, ["start", "--at", "deploy", "--project-dir", str(project), "--workflow", wid, *extra], capsys)
+
+
+def test_a_copied_version_deploys_and_its_folder_is_marked(copied, source_run, capsys):
+    project, wid = copied
+    root = project / "workflows"
+    (root / ".DS_Store").write_text("")  # hidden files don't count
+    code, out = start_in(project, capsys, wid, "--dry-run")
+    assert code == 0 and f"had no {ids.WORKFLOWS_MARKER} file" in out["summary"]
+    assert not ids.is_curate_root(root) and not (root / wid / "runs").exists()  # a dry run writes nothing
+    code, out = start_in(project, capsys, wid)
+    assert code == 0, out
+    assert ids.is_curate_root(root) and (root / ".gitignore").read_text() == ids.GITIGNORE_TEXT
+    s = raw(out["run"])
+    assert s["project_dir"] == str(project) and str(state(source_run)["project_dir"]) not in json.dumps(s)
+    # its run is found by its id and listed, and the next version can be published here
+    assert runstate.resolve_run(out["run_id"], project) == Path(out["run"])
+    assert [r["reference"] for r in ok(S, ["runs", "--project-dir", str(project)], capsys)["runs"]] == [out["reference"]]
+    assert ids.claim_workflows_root(project) == root
+    ok(S, ["confirm-start", "--run", out["run"], "--deploy", "yes"], capsys)
+    assert (Path(out["run"]) / "bundle" / "workflow.json").is_file()
+    assert "had no" not in start_in(project, capsys, wid)[1]["summary"]  # once
+
+
+@pytest.mark.parametrize("how", ["other files", "edited", "no approved.json"])
+def test_a_copied_version_is_refused_and_nothing_is_written(copied, capsys, how):
+    project, wid = copied
+    root = project / "workflows"
+    if how == "other files":
+        (root / "ci.yml").write_text("on: push\n")
+        why = ["holds more than workflow versions (ci.yml)", "Move those out", ids.WORKFLOWS_MARKER]
+    elif how == "edited":
+        f = next((root / wid / "functions").glob("*.py"))
+        f.chmod(0o644)
+        f.write_text(f.read_text() + "\n# edited\n")
+        why = ["does not match the version"]
+    else:
+        (root / wid / "approved.json").unlink()
+        why = ["has no approved.json"]
+    before = files(project)
+    for extra in (["--dry-run"], []):
+        code, out = start_in(project, capsys, wid, *extra)
+        assert code == 2 and all(w in out["error"] for w in why), out
+    assert files(project) == before
+
+
+def test_an_unmarked_folder_with_a_version_that_cannot_be_checked_is_refused(source_run, capsys):
+    """The marker was removed and the version has no approved.json: the session that approved it is here,
+    but the folder is not marked on its word. With the marker back, it starts as before."""
+    s = state(source_run)
+    project, wid = Path(s["project_dir"]), s["workflow_id"]
+    marker = project / "workflows" / ids.WORKFLOWS_MARKER
+    marker.unlink()
+    (project / "workflows" / wid / "approved.json").unlink()
+    before = files(project / "workflows")
+    for extra in (["--dry-run"], []):
+        code, out = start_in(project, capsys, wid, *extra)
+        assert code == 2 and f"put back an empty {ids.WORKFLOWS_MARKER} file" in out["error"], out
+    assert files(project / "workflows") == before
+    marker.write_text("")
+    code, out = start_in(project, capsys, wid)
+    assert code == 0 and raw(out["run"])["spec_from"].startswith(f"session {s['run_id']}")
+
+
+def test_versions_in_the_old_location_are_not_checked_for_a_marker(source_run, capsys):
+    """.curate/workflows/ never had one: with or without the project's own unrelated workflows/."""
+    s = state(source_run)
+    project, wid = Path(s["project_dir"]), s["workflow_id"]
+    old = project / ".curate" / "workflows"
+    shutil.move(project / "workflows", old)
+    (old / ids.WORKFLOWS_MARKER).unlink()
+    for theirs in (False, True):
+        if theirs:
+            (project / "workflows").mkdir()
+            (project / "workflows" / "ci.yml").write_text("on: push\n")
+        code, out = start_in(project, capsys, wid)
+        assert code == 0 and Path(out["run"]).parent == old / wid / "runs" and "had no" not in out["summary"], out
+        assert not (old / ids.WORKFLOWS_MARKER).exists()
+    assert files(project / "workflows") == {"ci.yml": b"on: push\n"}
+
+
+def test_status_of_a_run_copied_without_its_session_says_so(source_run, capsys, tmp_path, monkeypatch):
+    at_gate4(source_run)
+    ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "pegasus"], capsys)
+    s = state(source_run)
+    other = tmp_path / "laptop"
+    shutil.copytree(Path(s["project_dir"]) / "workflows", other / "workflows")
+    shutil.rmtree(source_run)  # the other machine has no such session
+    monkeypatch.chdir(other)
+    for cmd in ("status", "next"):
+        code, out = call(S, [cmd, "--run", s["execution"]["reference"]], capsys)
+        assert code == 2 and f"belongs to session {s['run_id']}" in out["error"]
+        assert f"--start-at deploy --workflow {s['workflow_id']}" in out["error"]
+
+
 def test_start_at_deploy_refuses_an_unknown_version(source_run, capsys):
     code, out = start(capsys, source_run, "deploy", "--workflow", "nothing-v9")
     assert code == 2 and "not in this project" in out["error"]

@@ -402,6 +402,19 @@ In the folder you started in (the project):
     of each run, `outputs/` (but not `outputs/_all/`) and `monitor-report.md`, and ignores the rest of each run (bundle,
     work folders, logs, deploy copies, state files), so you can commit `workflows/` and move it
     between machines. CURATE never rewrites it once it exists; edit it freely.
+  - **Copying a version to another project or machine:** copy its folder into that project's
+    `workflows/`, **without `runs/`**, then deploy it there with `--start-at deploy --workflow`:
+    ```bash
+    mkdir -p workflows
+    rsync -a --exclude runs maxwell:<project>/workflows/<name>-v<N> workflows/
+    ```
+    Nothing in the version names a folder of the old machine, and `approved.json` has the spec. Its
+    runs do (their `state.json` has full paths), so a copied run can't be monitored or resumed; its
+    `outputs/` are ordinary files you can copy anywhere. If `workflows/` has no `.curate-workflows` yet, the
+    first deploy adds it, as long as the folder holds only versions. Don't copy over a version with
+    the same name: versions are numbered per project and catalog. The session stays in the old
+    project, so changing the workflow (a new version with `--from-run`) is done there. A version without an
+    `approved.json` (published before it existed) can only be deployed from the project that made it.
 - `.curate/sessions/<session_id>/`: a /curate session's state (`state.json`), one folder per
   function (spec, code, test data, stub-test log), gate history, and `draft/` (the workflow draft
   emit writes and Gate 4 approves: `workflow.yml`, `inputs.yml`, `functions/`). Add `.curate/` to
