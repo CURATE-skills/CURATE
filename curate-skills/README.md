@@ -315,31 +315,31 @@ invocation (nothing is redeployed; the new result replaces the old one):
 
 ## Run on Pegasus (optional)
 
-Runs the approved workflow with [Pegasus](https://pegasus.isi.edu) on an HTCondor pool, on this
-machine or on a host you reach with ssh, instead of FaaSr on GitHub Actions. Nothing goes to
-GitHub or S3. The functions run unchanged, each in a container, through CURATE's workflow format
-(a CWL `workflow.yml`, described in the repository's `docs/CWL_IR.md`). CURATE builds Pegasus's
-own `workflow.yml` from it on this machine; the Pegasus machine only plans and runs it.
+Runs the approved workflow with [Pegasus](https://pegasus.isi.edu) on an HTCondor pool, instead of
+FaaSr on GitHub Actions. Nothing goes to GitHub or S3.
+
+- The Pegasus machine is this machine, or a host you reach with ssh.
+- The functions run unchanged, each in a container.
+- CURATE builds Pegasus's own `workflow.yml` on this machine, from its CWL one (`docs/CWL_IR.md` in
+  the repository). The Pegasus machine plans and runs it.
 
 ### 1. Prerequisites
-On the Pegasus machine: Pegasus 5.1+ (the generated `workflow.yml` needs `pegasus-plan` 5.0.4 or
-later; check with `pegasus-version`), HTCondor, Docker (usable by your user: `docker info`
-works without sudo), a writable home folder (step images go in `~/curate-images/`), and a
-`python3` that can import `Pegasus.api` and `yaml` with `PYTHONPATH=$(pegasus-config --python)`.
-For another host: ssh login that doesn't ask for anything while CURATE runs (`ssh <host> true`
-just works; if yours asks for a password or Duo, see step 1 below). Only the Docker runtime
-is supported; Apptainer/Singularity is not.
+On the Pegasus machine:
 
-**Running from a laptop.** The laptop needs no Docker and no Pegasus: it builds the workflow folder
-and one Dockerfile per image at prepare, copies the run over ssh, and the host builds the images at
-launch, as your user there, into your own `~/curate-images/`. Images are not shared between users:
-another user's first run builds its own. Set it up in this order:
+- Pegasus 5.1+ (`pegasus-version`)
+- HTCondor, running (`condor_q`)
+- Docker, usable without sudo (`docker info`). Apptainer/Singularity is not supported.
+- A `python3` that imports `Pegasus.api` and `yaml`
+  (`PYTHONPATH=$(pegasus-config --python) python3 -c "import Pegasus.api, yaml"`)
+- A home folder you can write to (images go in `~/curate-images/`)
+- For a remote host: ssh access, set up as in **Running from a laptop** below.
 
-1. **ssh config**, for a host that asks for a password or Duo (skip to step 3 if an ssh key logs you in
-   without asking anything). Let ssh keep one connection open and share it, in the laptop's
-   `~/.ssh/config`. This example is for Oregon State users (replace `<user>`); for another site, use
-   your own host names. Off campus, `maxwell` is reached through the jump host `osu-access`; leave
-   out `ProxyJump` if your host needs none.
+**Running from a laptop.** The laptop needs no Docker and no Pegasus. CURATE copies the run to the
+host over ssh, and the host builds the images, as your user there. Set it up in this order:
+
+1. **ssh config.** Skip to step 3 if an ssh key logs you in without asking anything. If your host asks
+   for a password or Duo, let ssh keep one connection open and share it, in the laptop's
+   `~/.ssh/config`:
 
    ```
    Host osu-access
@@ -354,18 +354,23 @@ another user's first run builds its own. Set it up in this order:
        ControlPersist 3h
    ```
 
+   This example is for Oregon State users.
+   - Replace `<user>`. At another site, use your own host names.
+   - `ProxyJump` goes through the jump host `osu-access`, needed off campus. Leave it out if your host
+     needs none.
+
 2. **Log in once per session**, in a terminal, before starting CURATE (password + Duo):
 
    ```bash
    ssh maxwell true
    ```
 
-   The connection stays open until it has been unused for 3 hours, and CURATE's ssh and scp commands
-   reuse it. They never ask for a password (`BatchMode`): without an open connection they fail
-   (through a jump host, after a timeout of about 10 seconds) and say
-   `log in once with: ssh maxwell true`. Do that, then repeat the step.
-3. **The host and the alias.** Put `CURATE_PEGASUS_HOST=maxwell` in `~/.config/curate/.env` (next
-   section), and start Claude Code with the alias from [Install](#install), which has `--add-dir`:
+   - The connection closes after 3 hours without use. CURATE's ssh commands share it.
+   - CURATE never asks for a password. Without an open connection, the step fails and says
+     `log in once with: ssh maxwell true`. Do that, then repeat the step.
+
+3. **The host and the alias.** Put `CURATE_PEGASUS_HOST=maxwell` in `~/.config/curate/.env` (see
+   [Settings](#2-settings)). Start Claude Code with the alias from [Install](#install):
 
    ```bash
    alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir /absolute/path/to/CURATE/curate-skills --plugin-dir /absolute/path/to/CURATE/curate-skills'
@@ -373,30 +378,33 @@ another user's first run builds its own. Set it up in this order:
 
 4. **Check**, in a `curate` session in the project's folder: `/curate-skills:curate-doctor --pegasus`.
    Its `ssh` line says whether the login uses the shared connection or a key.
-5. **First run:** `/curate-skills:curate <your sketch>`, and at Gate 4 choose
-   **approve & run on Pegasus** ([Run](#4-run)). To run a version made on another
-   machine, see "Copying a version" in [Where files live](#where-files-live).
+5. **First run:** `/curate-skills:curate <your sketch>`. At Gate 4, choose
+   **approve & run on Pegasus** ([Run](#4-run)).
+
+To run a version made on another machine, see "Copying a version" in
+[Where files live](#where-files-live).
 
 ### 2. Settings
-In `~/.config/curate/.env` (if you have none yet, create it with the command in
-[Settings file](#2-settings-file); none of these are secrets):
+Set these in `~/.config/curate/.env`. A file made from the template already has both lines, empty:
+fill them in rather than adding new ones (if a name appears twice, the last one wins).
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `CURATE_PEGASUS_HOST` | this machine | an ssh host to run on instead |
-| `CURATE_PEGASUS_RUNTIME` | `docker` | only `docker` is supported |
+```bash
+CURATE_PEGASUS_HOST=maxwell     # leave out to run on this machine
+CURATE_PEGASUS_RUNTIME=docker   # optional; docker is the only option
+```
 
-There is no image setting: images come from the workflow (below).
+- No such file yet? Create it with the command in [Settings file](#2-settings-file).
+- There is no image setting: the base image is chosen at Gate 2 (see below).
+
+Then check the whole setup, here or over ssh:
 
 ```
 /curate-skills:curate-doctor --pegasus
 ```
-checks them: the ssh login, Pegasus, its Python API, HTCondor, that your user can run Docker, and that
-`~/curate-images/` is writable, here or over ssh.
 
-**Auto mode** blocks the Pegasus run after its first step, as for deploy; the run offers to add
-two rules (`pegasus_deploy.py`, `monitor.py`), or in Claude Code:
-`! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/allow_deploy.py --pegasus`.
+**Auto mode** blocks the Pegasus run after its first step, as for [deploy](#3-check). Use manual mode
+(Shift+Tab), or allow its two scripts (`pegasus_deploy.py`, `monitor.py`). Type this in Claude Code:
+`! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/allow_deploy.py --pegasus`
 
 ### 3. How the images work
 - **The base image is part of the workflow.** Gate 2 shows it with the other assumptions
