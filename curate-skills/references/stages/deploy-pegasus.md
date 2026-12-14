@@ -67,7 +67,9 @@ ssh host. `pegasus_deploy.py status --run <run>` → `next_step`. For that step:
 4. Only if the user chose **Yes** for this step in their answer just now: the same command with
    `--confirmed`. Anything else is not a yes.
 5. Show the returned `progress` line exactly (e.g. `prepared · launched`) and the `message`, then go
-   back to `pegasus_deploy.py status`.
+   back to `pegasus_deploy.py status`. Launch's `message` starts with "images on <host>:" and ends
+   with one line per image: print all of it verbatim, every image line on its own line; never
+   summarize it or give only the counts.
 
 `launch` submits the workflow and returns at once: HTCondor's DAGMan runs it, and nothing waits.
 The run moves to `monitor`, and `state.pegasus.run_dir` records the Pegasus run folder, so the

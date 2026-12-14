@@ -115,6 +115,17 @@ def test_gate5_lists_each_image(launched, monkeypatch, capsys, host, shown, one,
     assert "\n".join(want) in md
 
 
+def test_the_instructions_keep_the_images_block_verbatim():
+    """The end-of-run summary and the launch message are written by the model from these files."""
+    plugin = Path(__file__).resolve().parents[1]
+    text = {f: " ".join((plugin / f).read_text().split()) for f in (
+        "skills/curate/SKILL.md", "references/stages/finalize.md", "references/stages/deploy-pegasus.md")}
+    assert 'must include that line and the per-image lines under it, copied verbatim' in text["skills/curate/SKILL.md"]
+    fin = text["references/stages/finalize.md"]
+    assert "copy that line and the indented per-image lines under it verbatim" in fin and "include the images block verbatim" in fin
+    assert "print all of it verbatim, every image line on its own line" in text["references/stages/deploy-pegasus.md"]
+
+
 def test_start_at_deploy_has_no_image_option(source_run, capsys):  # noqa: F811
     from test_start import start
     code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])

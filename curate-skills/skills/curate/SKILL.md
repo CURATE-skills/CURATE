@@ -86,7 +86,9 @@ later turn:
 
 1. `spec.py next --session <session>` (for a run started with `--start-at deploy`, `--run <run>` here and
    in step 3) → `next_skill`, e.g. `curate-skills:curate-reuse`. If it is none, the session is done or
-   stopped: summarize and stop (if stopped, print its `stop_message` exactly).
+   stopped: summarize and stop (if stopped, print its `stop_message` exactly). If Gate 5 showed an
+   "Images:" line (a Pegasus run), the summary must include that line and the per-image lines under
+   it, copied verbatim: never drop, shorten or reword them, and never give only the counts.
 2. Its stage is the part after `curate-` (`skeleton`, `reuse`, `resolve`, `generate`, `emit`,
    `deploy`, `monitor`);
    for `wda-finalize` it is `finalize`. Tell the user one line: `Stage: <stage>`.
