@@ -60,7 +60,9 @@ from typing import Optional
 
 from pydantic import ValidationError
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
 import catalog as catalog_mod
+from cwl import base as BASE  # noqa: E402  (the workflow's base image)
 from curate_models import (
     ContextFile,
     DataFlowEdge,
@@ -580,7 +582,7 @@ def _iospec(node: str, item) -> IOSpec:
                          "(kind is file or folder; read is own or all)") from None
 
 
-def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
+def parse_workflow_spec(data: dict, skeleton: bool = False, previous_base: str | None = None) -> WorkflowSpec:
     if not isinstance(data, dict):
         raise InputError("expected a JSON object")
     nodes = []
@@ -622,11 +624,18 @@ def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
         date_ranges = [DateRange(**{k: v for k, v in r.items() if k in DateRange.model_fields}) for r in ranges]
     except ValidationError as e:
         raise InputError(f"a date range is not valid: {e}") from e
+    base_image = None
+    if data.get("base_image") not in (None, ""):
+        base_image, why = BASE.check_base(data["base_image"])
+        if why:
+            raise InputError(f"{why}. Leave base_image out to "
+                             + (f"keep the previous one ({previous_base})." if previous_base
+                                else f"use the default ({BASE.DEFAULT_BASE})."))
     return WorkflowSpec(
         name=data.get("name", "workflow"), description=data.get("description", ""),
         nodes=nodes, edges=edges, data_flow=data_flow, assumptions=results,
         presentation_assumptions=presentation,
-        date_ranges=date_ranges, resolved_on=data.get("resolved_on") or None,
+        date_ranges=date_ranges, resolved_on=data.get("resolved_on") or None, base_image=base_image,
         entry=data.get("entry") or nodes[0].name,
         folder=data.get("folder", "workflow_data"),
         compute_target=data.get("compute_target", "GH"),
@@ -1038,7 +1047,7 @@ def cmd_merge_resolved(args) -> dict:
                          'every interpretation the design relies on that the sketch did not state ([] if '
                          'there are none)')
     try:
-        resolved = parse_workflow_spec(raw)
+        resolved = parse_workflow_spec(raw, previous_base=enriched.base_image)
     except ValidationError as e:
         raise InputError(f"resolved.json is not a valid WorkflowSpec:\n{e}") from e
     names = {n.name for n in resolved.nodes}
@@ -1050,6 +1059,8 @@ def cmd_merge_resolved(args) -> dict:
     spec = prune_transitive_edges(ensure_reachable(merge_resolved(resolved, enriched.nodes), log), log)
     if not _iso_date(spec.resolved_on):  # the reference date the ranges were read against
         spec = spec.model_copy(update={"resolved_on": _dt.date.today().isoformat()})
+    if not spec.base_image:  # none named (or it was refused): the one this run had, else the default, written out
+        spec = spec.model_copy(update={"base_image": enriched.base_image or BASE.DEFAULT_BASE})
     s["spec"] = dump(spec)
     s["spec_basis"] = spec_hash(s["enriched_spec"])
     s["repairs"] = (s.get("repairs") or []) + log
@@ -1277,6 +1288,8 @@ def cmd_approve(args) -> dict:
         if existing and spec_of(existing).nodes and not s.get("spec_is_seed") \
                 and any(n.code for n in spec_of(existing).nodes):
             s["prior_spec"] = existing
+        if existing and existing.get("base_image") and not spec.get("base_image"):
+            spec = {**spec, "base_image": existing["base_image"]}  # a new skeleton keeps the base chosen at Gate 2
         s["spec"] = spec
         s["skeleton_draft"] = None
         s["spec_is_seed"] = None
@@ -1296,10 +1309,8 @@ def cmd_approve(args) -> dict:
             raise InputError("the bundle was built from a different version of the spec; run "
                              f"/{PLUGIN}:curate-emit --session {s['run_id']} again before approving Gate 4")
         choice = getattr(args, "deploy", None) or "no"
-        image = getattr(args, "image", None)
-        if image and choice != "pegasus":
-            raise InputError("--image only applies to --deploy pegasus")
-        peg_rec = pegasus_choice(s, image, IMAGE_FROM_GATE4) if choice == "pegasus" else None
+        if choice == "pegasus":
+            check_pegasus(s)
         import execution as X
         if not X.is_versioned(s):
             raise InputError(f"this session has no workflow draft; run /{PLUGIN}:curate-emit --session {s['run_id']} again "
@@ -1319,13 +1330,11 @@ def cmd_approve(args) -> dict:
         s.update(feedback=None, deploy_choice=choice, deploy=None,
                  stage="deploy" if choice in ("yes", "pegasus") else "finalize")
         if choice == "pegasus" or "pegasus" in s:
-            s["pegasus"] = peg_rec
+            s["pegasus"] = None  # filled by the deploy steps (prepare pins host and runtime)
     s["begun"] = None
     _record(s, g, "approve")
     if g == 4:
         s["history"][-1]["deploy"] = s["deploy_choice"]
-        if (s.get("pegasus") or {}).get("image_choice"):
-            s["history"][-1]["image"] = s["pegasus"]["image_choice"]
     snapshot_history(session, s, f"gate{g}-approve")
     save_state(session, s)
     out = {"ok": True, "stage": s["stage"]}
@@ -1558,11 +1567,9 @@ def cmd_confirm_start(args) -> dict:
         return {"ok": True, "recorded": None, "stage": s["stage"]}
     if s.get("deploy_choice") in ("yes", "pegasus"):
         return {"ok": True, "recorded": None, "stage": s["stage"], "deploy_choice": s["deploy_choice"]}
-    image = getattr(args, "image", None)
-    if image and target != "pegasus":
-        raise InputError("--image only applies to --deploy pegasus")
     if target == "pegasus":
-        s["pegasus"] = pegasus_choice(s, image, IMAGE_FROM_START)
+        check_pegasus(s)
+        s["pegasus"] = None
     s["execution"] = _start_execution(s, session, target)  # the target's bundle, from the approved version
     s["deploy_choice"] = target
     where = " (run on Pegasus)" if target == "pegasus" else ""
@@ -1570,8 +1577,6 @@ def cmd_confirm_start(args) -> dict:
             f'the user answered Yes{where} to "Start this run?" for --start-at deploy; this is the deploy choice '
             f"(the source's Gate 4 recorded: {first.get('source_deploy_choice') or 'no deploy choice, approved before deploying existed'})")
     s["history"][-1]["deploy"] = target
-    if (s.get("pegasus") or {}).get("image_choice"):
-        s["history"][-1]["image"] = s["pegasus"]["image_choice"]
     save_state(session, s)
     return {"ok": True, "recorded": "deploy_choice", "deploy_choice": target, "stage": s["stage"],
             "next_skill": next_skill(s)}
@@ -2240,20 +2245,29 @@ def cmd_start(args) -> dict:
         out = _start_from_run(args, at)
     new_state = load_state(out["run"]) if out.get("run") and (Path(out["run"]) / "state.json").is_file() else None
     extra = {"start_options": start_deploy_options(new_state)} if at == "deploy" else {}
+    summary = start_summary(at, out) + (pegasus_images_note(new_state) if at == "deploy" else "")
     if args.dry_run:
-        return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": start_summary(at, out), **extra}
-    return {"ok": True, "start_at": at, **out, "summary": start_summary(at, out), **extra}
+        return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": summary, **extra}
+    return {"ok": True, "start_at": at, **out, "summary": summary, **extra}
+
+
+def pegasus_images_note(s: dict | None) -> str:
+    """For "Start this run?": the Pegasus image plan, read-only ("" when it cannot run on Pegasus)."""
+    try:
+        P = _pegasus()
+        st = P.effective(s or {})
+        p = P.plan(s, st) if s and s.get("spec") else {"ok": False}
+        return f"\n\nIf it runs on Pegasus: {P.images_line(p, st)}." if p["ok"] else ""
+    except Exception:  # noqa: BLE001 — never block the question on the note
+        return ""
 
 
 def start_deploy_options(s: dict | None = None) -> list[str]:
     """"Start this run?" for --start-at deploy: the answer is also where it runs (confirm-start
-    --deploy yes|pegasus [--image]). The Pegasus label names the target and image, as at Gate 4."""
-    label, available = pegasus_option(s)
+    --deploy yes|pegasus). The Pegasus label names the target and its step images, as at Gate 4."""
+    label, _ = pegasus_option(s)
     peg = label.replace("Approve & run on Pegasus", "Yes, run on Pegasus")
-    diff = _pegasus().DIFFERENT_IMAGE_OPTION.replace("Approve & run on Pegasus", "Yes, run on Pegasus")
-    # as at Gate 4: no "different image" when the workflow cannot run on Pegasus (picking the
-    # Pegasus option then says why)
-    return ["Yes, deploy to FaaSr (cloud)", peg, *([diff] if available else []), "Stop"]
+    return ["Yes, deploy to FaaSr (cloud)", peg, "Stop"]
 
 
 def start_summary(at: str, p: dict) -> str:
@@ -2737,7 +2751,7 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
             out += ["", "Check:"] + [f"- **{p['severity']}**: {p['message']}" for p in problems]
         out += ["", "### Assumptions", "",
                 "Readings of the sketch the design relies on (to change one, ask for it as a change):"]
-        out += date_range_lines(spec) + (assumption_lines(spec) or ["- none"])
+        out += base_image_lines(spec) + date_range_lines(spec) + (assumption_lines(spec) or ["- none"])
         return "\n".join(out)
     if gate == 3:
         mga = s.get("mga") or {}
@@ -2757,6 +2771,9 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
                 out.append("  kept (not regenerated)")
             if n.name in kept_warn:
                 out.append(f"  ! {kept_warn[n.name]}")
+            bad = _step_images().bad_names(n.dependencies)
+            if bad:
+                out.append(f"  ! {_step_images().refusal(n.name, [repr(b) for b in bad])}; ask for a change")
             for f in m.get("empty_external_inputs") or []:
                 out.append(f"  ! ran on an EMPTY stand-in for external input {f}; provide a real file")
             if m.get("status") in ("failed", "reused_failed", "external_only") and m.get("last_output_tail"):
@@ -2843,60 +2860,19 @@ def _pegasus():
     return P
 
 
-IMAGE_FROM_GATE4 = "chosen at Gate 4, this run only"
-IMAGE_FROM_START = 'chosen at "Start this run?", this run only'
-
-
 def pegasus_plan(s: dict) -> dict:
     """The Pegasus target for this run (pegasus_target.plan: local, read-only)."""
     P = _pegasus()
     return P.plan(s, P.effective(s))
 
 
-def _check_image(s: dict, addr: str) -> tuple[dict, dict]:
-    """(the run's Pegasus settings with `addr` as its image, images.check_image's result).
-    The image is checked for the runtime and host of the current settings; never saved there."""
+def check_pegasus(s: dict) -> None:
+    """Checks for deploy_choice "pegasus": the workflow must be able to run there. Raises InputError
+    with the reasons."""
     P = _pegasus()
-    import images
-    st = P.effective({**s, "pegasus": None})
-    chk = images.check_image(addr, st["runtime"], st["host"])
-    if chk["ok"]:
-        st.update(image=chk["image"], image_source="this run only")
-    return st, chk
-
-
-def pegasus_choice(s: dict, image: str | None, source: str) -> dict | None:
-    """Checks for deploy_choice "pegasus" (with the run's own image, if given); returns the
-    state.pegasus record to set (None without an image). Raises InputError with the reasons."""
-    P = _pegasus()
-    if image:
-        st, chk = _check_image(s, image)
-        if not chk["ok"]:
-            raise InputError(chk["error"])
-    else:
-        st = P.effective({**s, "pegasus": None})
-    p = P.plan(s, st)
+    p = P.plan(s, P.effective({**s, "pegasus": None}))
     if not p["ok"]:
         raise InputError("this workflow cannot run on Pegasus: " + " | ".join(p["problems"]))
-    return {"image_choice": st["image"], "image_source": source} if image else None
-
-
-def cmd_pegasus_image(args) -> dict:
-    """Read-only: check an image address for a Pegasus run (Gate 4's or "Start this run?"'s
-    "different image" option) and show the Pegasus summary with it, package warnings included."""
-    s = load_state(args.session)
-    P = _pegasus()
-    import images
-    st, chk = _check_image(s, args.image)
-    if not chk["ok"]:
-        return {"ok": False, "error": chk["error"], "accepted": images.accepted(st["runtime"])}
-    p = P.plan(s, st)
-    return {"ok": p["ok"], "image": chk["image"], "summary": "\n".join(P.summary_lines(s, st, p)),
-            "problems": p.get("problems") or [], "question": f"Run on Pegasus with {chk['image']}?",
-            "header": "Image", "options": IMAGE_CONFIRM_OPTIONS}
-
-
-IMAGE_CONFIRM_OPTIONS = ["Yes, use this image", "Choose another image", "Back"]
 
 
 def pegasus_lines(s: dict, detailed: bool = False) -> list[str]:
@@ -2946,19 +2922,15 @@ def faasr_lines(s: dict) -> list[str]:
 
 
 def gate4_options(s: dict | None = None) -> list[str]:
-    """Gate 4's options. The Pegasus one names where it would run and its image. When the
-    workflow can run on Pegasus, a "different image" option takes the place of Stop (typed
-    instead, as the question says)."""
-    peg, available = pegasus_option(s)
-    if available:
-        return [FAASR_OPTION, peg, _pegasus().DIFFERENT_IMAGE_OPTION, "Approve, no deploy"]
+    """Gate 4's options. The Pegasus one names where it would run and its step images ("maxwell ·
+    3 images from python:3.13-slim"), or why it cannot run there."""
+    peg, _ = pegasus_option(s)
     return [FAASR_OPTION, peg, "Approve, no deploy", "Stop here"]
 
 
 def pegasus_option(s: dict | None) -> tuple[str, bool]:
-    """(the Pegasus option's label, whether the workflow can run on Pegasus): Gate 4 and "Start
-    this run?" offer "a different image" only when it can. When it cannot, the label says why in
-    a few words ("Approve & run on Pegasus (not available: <reason>)"); choosing it still gives the
+    """(the Pegasus option's label, whether the workflow can run on Pegasus). When it cannot, the
+    label says why in a few words ("Approve & run on Pegasus (not available: <reason>)"); choosing it still gives the
     full error."""
     try:
         P = _pegasus()
@@ -2967,7 +2939,7 @@ def pegasus_option(s: dict | None) -> tuple[str, bool]:
             return P.option_label(st), False
         p = P.plan(s, st)
         if p["ok"]:
-            return P.option_label(st), True
+            return P.option_label(st, p), True
         return f"Approve & run on Pegasus (not available: {short_reason((p.get('problems') or [''])[0])})", False
     except Exception:  # noqa: BLE001 — never block the question on the label
         return GATE_OPTIONS[4][1], False
@@ -3036,6 +3008,24 @@ def gate_marker(s: dict, gate: int) -> str:
 
 
 BUNDLE_SKIP = re.compile(r"(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|\._[^/]*|__pycache__(/.*)?)$")
+
+
+def _step_images():
+    import step_images
+    return step_images
+
+
+def base_label(spec: WorkflowSpec) -> str:
+    """"python:3.13-slim (default)", or the base as named; a spec from before the field: the base
+    it was emitted with."""
+    base = spec.base_image or BASE.PRE_FIELD_SPEC_BASE
+    return base + (" (default)" if base == BASE.DEFAULT_BASE else "")
+
+
+def base_image_lines(spec: WorkflowSpec) -> list[str]:
+    """Gate 2: the base image, first among the assumptions (changing it is a change request)."""
+    return ["", f"**Base image:** {base_label(spec)}: every function runs on it, with only the pip packages "
+                "listed for it installed on top"]
 
 
 def date_range_lines(spec: WorkflowSpec) -> list[str]:
@@ -3190,13 +3180,13 @@ def _cut(text: str, n: int) -> str:
 GATE_QUESTION = {1: "Approve this skeleton (the steps and their order)?",
                  2: "Approve the reuse decisions, files and data flow?",
                  3: "Approve the generated code?",
-                 4: 'Approve this workflow, and where should it run? (type "stop" to stop here)',
+                 4: "Approve this workflow, and where should it run?",
                  5: "Save to the catalog?"}
 
 
 GATE_OPTIONS = {1: ["Approve", "Stop here"], 2: ["Approve", "Stop here"],
                 3: ["Approve", "Show the full code", "Stop here"],
-                4: [FAASR_OPTION, "Approve & run on Pegasus (this machine · docker:///python:3.12-slim)",
+                4: [FAASR_OPTION, "Approve & run on Pegasus",
                     "Approve, no deploy", "Stop here"],  # set per call: gate4_options(s)
                 5: ["Save functions", "Save workflow", "Save both", "Don't save"]}
 
@@ -3278,7 +3268,6 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--deploy", choices=["yes", "pegasus", "no"],
                    help="Gate 4 only: the user chose Approve & deploy to FaaSr (yes), Approve & run on "
                         "Pegasus (pegasus) or Approve, no deploy (no; default)")
-    q.add_argument("--image", help="with --deploy pegasus: this run's own image (checked; settings unchanged)")
     q.add_argument("--on-duplicate", choices=["keep", "drop"],
                    help="Gate 4 only, when the draft is identical to an existing version: keep both, or drop the "
                         "new one and use the existing version")
@@ -3294,9 +3283,6 @@ def build_parser() -> argparse.ArgumentParser:
     q = with_run("confirm-start")
     q.add_argument("--deploy", choices=["yes", "pegasus"],
                    help="--start-at deploy only: Yes, deploy to FaaSr (yes; default) or Yes, run on Pegasus (pegasus)")
-    q.add_argument("--image", help="with --deploy pegasus: this run's own image (checked; settings unchanged)")
-    with_run("pegasus-image").add_argument("--image", required=True,
-                                           help="check an image address for this run's Pegasus target (read-only)")
     with_run("set-stage").add_argument("--stage", required=True, choices=STAGES)
     sp = with_run("show")
     sp.add_argument("--gate", type=int, required=True, choices=[1, 2, 3, 4, 5])
@@ -3331,7 +3317,6 @@ COMMANDS = {
     "merge-resolved": cmd_merge_resolved, "check": cmd_check, "toposort": cmd_toposort,
     "approve": cmd_approve, "set-name": cmd_set_name, "directive": cmd_directive, "set-cap": cmd_set_cap,
     "set-stage": cmd_set_stage, "confirm-start": cmd_confirm_start, "show": cmd_show, "summary": cmd_summary,
-    "pegasus-image": cmd_pegasus_image,
     "import": cmd_import, "start": cmd_start, "next": cmd_next, "require": cmd_require, "begin": cmd_begin,
     "end": cmd_end,
 }

@@ -17,6 +17,11 @@ workflow draft was validated and built from the current spec, and Gate 4 publish
 applies, then `spec.py set-stage --run <run> --stage done`. There is no question and nothing is
 saved: the version was published (and saved) by the session that approved it. Steps 1, 3-5 do not apply.
 
+**Pegasus runs: keep the images block.** Gate 5's `markdown` has an "Images:" line with one line per
+image under it. Whenever you summarize the run, also in the last message after Gate 5, copy that line
+and the indented per-image lines under it verbatim: never drop, shorten, merge or reword them, and never give only the
+counts. (A run from before step images has a single "Image:" line: copy that one.)
+
 1. **Gate 5 content.** `spec.py show --session <session> --gate 5`. Print its `markdown` verbatim as a
    message — the session summary (for a deployed session, its run's monitor result, and the note that output
    correctness is not judged) and **what would be saved**: the catalog folder, each function that
@@ -42,8 +47,8 @@ saved: the version was published (and saved) by the session that approved it. St
    the catalog never numbers a workflow itself. A version already in the catalog is not stored
    twice (`already_in_catalog`).
 5. **Report** the ids stored and anything skipped, then
-   `spec.py set-stage --session <session> --stage done`. Mention that later runs using the same catalog
-   folder can reuse these functions.
+   `spec.py set-stage --session <session> --stage done`. For a Pegasus run, include the images block
+   verbatim (above). Mention that later runs using the same catalog folder can reuse these functions.
 
 Entry metadata (from the original `_do_save`): the function spec (run-only fields dropped);
 keywords = the name split on `_` plus the first five words of the description; provenance

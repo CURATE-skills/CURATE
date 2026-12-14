@@ -9,12 +9,13 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 import runstate
 
 import pegasus_deploy as PD
 import spec as S
-from conftest import ok
+from conftest import call, ok
 from test_start import source_run, state  # noqa: F401  (fixture)
 
 IR_DIR = Path(__file__).resolve().parents[1] / "curate_ir"
@@ -26,8 +27,9 @@ class Fake:
     """Answers PD.RUN. Local `sh -c` commands act on the real file system; ssh commands act on a
     fake home folder (`remote_home`, mapped from the remote's absolute paths); scp copies there."""
 
-    def __init__(self, tmp_path, submit_ok=True):
+    def __init__(self, tmp_path, submit_ok=True, image_error=None, reused=()):
         self.calls, self.submit_ok = [], submit_ok
+        self.image_error, self.reused = image_error, set(reused)
         self.home = tmp_path / "remote-home"
         self.home.mkdir()
         self.remote_home = "/home/alice"
@@ -66,6 +68,19 @@ class Fake:
             p = shlex.split(command)[2]
             shutil.rmtree(self._r(p) if remote else Path(p), ignore_errors=True)
             return 0, "", ""
+        if " image " in command:  # pegasus_backend.py image: answered from the bundle's curate.images
+            args = shlex.split(command.split("python3 ", 1)[1])
+            assert args[1] == "image" and "--where" in args and "--timeout" in args
+            if self.image_error:
+                return 1, json.dumps({"ok": False, "error": self.image_error}), ""
+            wf_path = self._r(args[2]) if remote else Path(args[2])
+            meta = json.loads(yaml.safe_load(wf_path.read_text())["metadata"]["curate.images"])
+            src = {h: "reused" if h in self.reused else "built" for h in meta["images"]}
+            rec = {"ok": True, "where": args[args.index("--where") + 1], "base": meta["base"],
+                   "images": {h: {"source": src[h]} for h in meta["images"]},
+                   "steps": {st: {"image_hash": h, "image_source": src[h], "base_image": meta["base"]}
+                             for st, h in meta["steps"].items()}}
+            return 0, json.dumps(rec, indent=2), ""
         if " submit " in command:
             if not self.submit_ok:
                 return 1, "", "pegasus-plan failed (exit 1); see work/pegasus-plan.log"
@@ -118,8 +133,8 @@ def test_preflight_local(peg_run, fake):
     assert out["steps"] == ["prepare", "launch"] and out["next_step"] == "prepare"
     s = state(peg_run)
     assert out["summary"].startswith(f"Pegasus run `{s['workflow_id']}` "  # named after the version
-                                     "on this machine: 11 jobs, image `docker:///python:3.12-slim` (the built-in default), "
-                                     "runtime docker")
+                                     "on this machine: 11 jobs, runtime docker\n- images: 1 image from python:")
+    assert out["warnings"] == [] and "- warning:" not in out["summary"]
     ir, _, ref = ex(peg_run)
     assert ir.parent.parent.parent.name == state(peg_run)["workflow_id"] and ref.startswith(state(peg_run)["workflow_id"] + "/")
     assert f"- writes `{ir}/` (workflow.yml, functions/ 5 files, inputs/): new" in out["summary"]
@@ -206,7 +221,8 @@ def test_inputs_from_a_folder(peg_run, fake, monkeypatch, tmp_path):
         return b
     monkeypatch.setattr(X, "pegasus_built", with_input)
     monkeypatch.setattr(P, "plan", lambda s, st: {"ok": True, "name": "n", "jobs": 11, "functions": 5,
-                                                   "inputs": ["seed.txt"], "deliverables": [], "warnings": []})
+                                                   "inputs": ["seed.txt"], "deliverables": [], "warnings": [],
+                                                   "images": {"base": "python:3.13-slim", "images": {"h": {}}}})
     pf = PD.preflight(str(peg_run))
     assert not pf["ok"] and pf["problems"][0].startswith("this workflow needs input files (seed.txt)")
     d = tmp_path / "in"
@@ -257,6 +273,129 @@ def test_remote_host_copy_and_launch(peg_run, fake, monkeypatch):
     (submit,) = [c for c in ssh if " submit " in c[-1]]
     assert f"/home/alice/curate-runs/{rid}/curate_ir/backends/pegasus_backend.py" in submit[-1]
     assert [e["where"] for e in PD.read_log(peg_run.resolve())] == ["local", "maxwell", "maxwell"]
+
+
+# ── step images at launch (step 10) ──
+
+def bundle_images(run):
+    ir, _, _ = ex(run)
+    return json.loads(yaml.safe_load((ir / "workflow.yml").read_text())["metadata"]["curate.images"])
+
+
+def test_launch_builds_images_first_and_records_them_per_step(peg_run, fake):
+    run_steps(peg_run, "prepare")
+    meta = bundle_images(peg_run)
+    fake.reused = set(list(meta["images"])[:0])  # all built on a first launch
+    out = run_steps(peg_run, "launch")
+    n = len(meta["images"])
+    assert out["message"].startswith(f"images on this machine: {n} built, 0 reused; submitted `")
+    order = [c[-1] for c in fake.calls if " image " in c[-1] or " submit " in c[-1]]
+    assert len(order) == 2 and " image " in order[0] and " submit " in order[1]  # images before submit
+    assert f"--where 'this machine' --timeout {PD.IMAGE_TIMEOUT}" in order[0] and str(BACKEND) in order[0]
+    rec = state(peg_run)["pegasus"]
+    assert rec["images"] == {st: {"image_hash": h, "image_source": "built", "base_image": meta["base"]}
+                             for st, h in meta["steps"].items()}
+
+
+def test_launch_reports_reused_images(peg_run, fake):
+    run_steps(peg_run, "prepare")
+    meta = bundle_images(peg_run)
+    fake.reused = set(meta["images"])
+    out = run_steps(peg_run, "launch")
+    assert out["message"].startswith(f"images on this machine: 0 built, {len(meta['images'])} reused")
+    assert {i["image_source"] for i in state(peg_run)["pegasus"]["images"].values()} == {"reused"}
+
+
+H1, H2 = "47e8937b1a40", "c69561804e6e"
+
+
+@pytest.mark.parametrize("host, shown", [(None, "this machine"), ("maxwell", "maxwell")])
+@pytest.mark.parametrize("one, two", [("built", "built"), ("reused", "reused"), ("built", "reused")])
+def test_launch_lists_each_image(peg_run, fake, monkeypatch, host, shown, one, two):
+    if host:
+        monkeypatch.setenv("CURATE_PEGASUS_HOST", host)
+    steps = {s: {"image_hash": h, "image_source": src, "base_image": "python:3.13-slim"}
+             for s, h, src in (("compare", H1, one), ("fetch", H2, two), ("plot", H2, two))}
+    answer = {"ok": True, "images": {H1: {"source": one}, H2: {"source": two}}, "steps": steps}
+    monkeypatch.setattr(PD, "RUN", lambda cmd, timeout=600:
+                        (0, json.dumps(answer), "") if " image " in cmd[-1] else fake(cmd, timeout))
+    out = run_steps(peg_run, "prepare", *(["copy"] if host else []), "launch")
+    first, *lines = out["message"].split("\n")
+    n = [one, two].count("built")
+    assert first.startswith(f"images on {shown}: {n} built, {2 - n} reused; submitted `")
+    assert lines == [f"- {H1} ({one}): compare -> {shown}:~/curate-images/{H1}.tar",
+                     f"- {H2} ({two}): fetch, plot -> {shown}:~/curate-images/{H2}.tar"]
+    assert state(peg_run)["pegasus"]["images"] == steps
+
+
+def test_a_failed_image_step_stops_launch_before_submit(peg_run, fake):
+    run_steps(peg_run, "prepare")
+    fake.image_error = "step map imports scipy, which isn't in its image; declare it and make a new version"
+    out = PD.step(str(peg_run), "launch", confirmed=True)
+    assert not out["ok"] and out["error"] == fake.image_error
+    assert not [c for c in fake.calls if " submit " in c[-1]]
+    _, work, _ = ex(peg_run)
+    s = state(peg_run)
+    assert not work.exists() and s["stage"] == "deploy" and s["pegasus"]["steps"]["launch"]["ok"] is False
+    assert "images" not in s["pegasus"]
+    assert [e["step"] for e in PD.read_log(peg_run.resolve())] == ["prepare"]  # launch wrote nothing
+    fake.image_error = None  # fixed (e.g. the host can pull again): launch again, no --overwrite-own needed
+    assert run_steps(peg_run, "launch")["stage"] == "monitor"
+
+
+def test_launch_shows_dockers_error_when_the_base_cannot_be_pulled(peg_run, fake, monkeypatch, capsys):
+    """The message as pegasus_images.ensure_base writes it reaches the launch output unchanged."""
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    run_steps(peg_run, "prepare", "copy")
+    fake.image_error = ("maxwell couldn't download base image python:3.99-nonexistent. Only public registry images are "
+                        "supported. (docker pull: Error response from daemon: manifest for python:3.99-nonexistent "
+                        "not found: manifest unknown: manifest unknown)")
+    code, out = call(PD, ["launch", "--run", str(peg_run), "--confirmed"], capsys)
+    assert code == 1 and out["error"] == fake.image_error
+    assert state(peg_run)["pegasus"]["steps"]["launch"]["error"] == fake.image_error
+
+
+def test_an_ssh_timeout_during_the_image_step_says_it_may_still_be_running(peg_run, fake, monkeypatch):
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    run_steps(peg_run, "prepare", "copy")
+    real = fake.__call__
+
+    def slow(cmd, timeout=600):
+        if " image " in cmd[-1]:
+            assert timeout == PD.IMAGE_TIMEOUT + 120
+            return None, "", f"timed out after {timeout}s"
+        return real(cmd, timeout)
+    monkeypatch.setattr(PD, "RUN", slow)
+    out = PD.step(str(peg_run), "launch", confirmed=True)
+    assert not out["ok"] and out["error"] == "the build may still be running on maxwell; it's safe to run launch again"
+
+
+def test_the_image_step_runs_on_the_ssh_host_from_the_copied_bundle(peg_run, fake, monkeypatch):
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    run_steps(peg_run, "prepare", "copy", "launch")
+    rid = ex(peg_run)[2]
+    (image,) = [c for c in fake.calls if " image " in c[-1]]
+    assert image[0] == "ssh" and image[5] == "maxwell"
+    assert image[-1].startswith(f"python3 /home/alice/curate-runs/{rid}/curate_ir/backends/pegasus_backend.py image "
+                                f"/home/alice/curate-runs/{rid}/bundle/workflow.yml --where maxwell ")
+
+
+def test_singularity_is_refused_with_a_clear_message(peg_run, fake, monkeypatch):
+    monkeypatch.setenv("CURATE_PEGASUS_RUNTIME", "singularity")
+    pf = PD.preflight(str(peg_run))
+    assert not pf["ok"] and PD.RUNTIME_ONLY_DOCKER in pf["problems"]
+    assert "only the Docker runtime is supported" in PD.RUNTIME_ONLY_DOCKER
+    run_steps(peg_run, "prepare")  # pinned with singularity
+    out = PD.step(str(peg_run), "launch", confirmed=True)
+    assert not out["ok"] and out["error"] == PD.RUNTIME_ONLY_DOCKER
+    assert not [c for c in fake.calls if " image " in c[-1] or " submit " in c[-1]]
+
+
+def test_preflight_shows_the_image_plan_without_asking_the_host(peg_run, fake):
+    pf = PD.preflight(str(peg_run))
+    assert "\n- images: 1 image from python:" in pf["summary"]
+    assert "missing ones are built on this machine at launch" in pf["summary"]
+    assert not [c for c in fake.calls if "curate-images" in c[-1]]
 
 
 def test_remote_folder_that_exists_is_refused(peg_run, fake, monkeypatch):

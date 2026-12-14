@@ -108,9 +108,10 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"a\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"b\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}, \"c\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {}}}",
+    "curate.transformations": "{\"a\": {\"resources\": {}}, \"b\": {\"resources\": {}}, \"c\": {\"resources\": {}}}",
     "curate.replicas": "{\"code__a__a.py\": \"functions/a.py\", \"code__b__b.py\": \"functions/b.py\", \"code__c__c.py\": \"functions/c.py\"}",
-    "curate.deliverables": "[{\"file\": \"c__o__c.json\", \"deliver_as\": \"c.json\"}]"
+    "curate.deliverables": "[{\"file\": \"c__o__c.json\", \"deliver_as\": \"c.json\"}]",
+    "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"a\": \"bbfcafd91c4e\", \"b\": \"bbfcafd91c4e\", \"c\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"
    },
    "jobs": [
     {

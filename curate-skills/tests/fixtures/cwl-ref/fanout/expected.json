@@ -211,9 +211,10 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"load_data\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}, \"detect_ice\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}, \"add_duration\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}, \"assemble\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}}",
+    "curate.transformations": "{\"load_data\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}, \"detect_ice\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}, \"add_duration\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}, \"assemble\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 1024}}}",
     "curate.replicas": "{\"params.json\": \"inputs/params.json\", \"code__load_data__load_data.py\": \"functions/load_data.py\", \"code__detect_ice__detect_ice.py\": \"functions/detect_ice.py\", \"code__add_duration__add_duration.py\": \"functions/add_duration.py\", \"code__assemble__assemble.py\": \"functions/assemble.py\"}",
-    "curate.deliverables": "[{\"file\": \"assemble__result__ice_phenology_result.json\", \"deliver_as\": \"results/ice_phenology_result.json\"}]"
+    "curate.deliverables": "[{\"file\": \"assemble__result__ice_phenology_result.json\", \"deliver_as\": \"results/ice_phenology_result.json\"}]",
+    "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"add_duration\": \"bbfcafd91c4e\", \"assemble\": \"bbfcafd91c4e\", \"detect_ice\": \"bbfcafd91c4e\", \"load_data\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"
    },
    "jobs": [
     {

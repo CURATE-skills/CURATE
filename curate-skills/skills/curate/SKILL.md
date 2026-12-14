@@ -55,12 +55,6 @@ Arguments: `$ARGUMENTS`
      - **Yes, run on Pegasus (…)** → `spec.py confirm-start <new> --deploy pegasus`, then
        the loop. If it is refused, show the `error` exactly (why the workflow cannot run on
        Pegasus) and ask again.
-     - **Yes, run on Pegasus with a different image…** (offered only when the workflow can run on
-       Pegasus, as at Gate 4) → the same image steps as at Gate 4
-       (`${CLAUDE_PLUGIN_ROOT}/references/stages/emit.md`, step 3: ask for the address,
-       `spec.py pegasus-image <new> --image '<address>'`, print its `summary`, ask its
-       question); on **Yes**, `spec.py confirm-start <new> --deploy pegasus --image
-       '<the returned image>'`, then the loop; **Back** asks "Start this run?" again.
      - **Stop** → `spec.py set-stage <new> --stage stopped`. Nothing is deleted: the
        source was never touched, and the new session (or run) stays, marked stopped and unchanged
        otherwise. Print the `stop_message` it returns, exactly.
@@ -92,7 +86,9 @@ later turn:
 
 1. `spec.py next --session <session>` (for a run started with `--start-at deploy`, `--run <run>` here and
    in step 3) → `next_skill`, e.g. `curate-skills:curate-reuse`. If it is none, the session is done or
-   stopped: summarize and stop (if stopped, print its `stop_message` exactly).
+   stopped: summarize and stop (if stopped, print its `stop_message` exactly). If Gate 5 showed an
+   "Images:" line (a Pegasus run), the summary must include that line and the per-image lines under
+   it, copied verbatim: never drop, shorten or reword them, and never give only the counts.
 2. Its stage is the part after `curate-` (`skeleton`, `reuse`, `resolve`, `generate`, `emit`,
    `deploy`, `monitor`);
    for `wda-finalize` it is `finalize`. Tell the user one line: `Stage: <stage>`.

@@ -142,6 +142,11 @@ class WorkflowSpec(BaseModel):
     # without them is what it was before they existed.
     date_ranges: list[DateRange] = Field(default_factory=list)
     resolved_on: Optional[str] = None  # ISO date
+    # The image every step's own image is built FROM (curate_ir/cwl/base.py), chosen at Gate 2:
+    # merge-resolved always sets it. None only in specs saved before it existed; those are emitted
+    # with base.PRE_FIELD_SPEC_BASE, as they were then. Left out of the dump when None, so their
+    # hashes do not change.
+    base_image: Optional[str] = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_dates(self, handler):
@@ -149,8 +154,9 @@ class WorkflowSpec(BaseModel):
         if isinstance(d, dict):
             if not d.get("date_ranges"):
                 d.pop("date_ranges", None)
-            if d.get("resolved_on") is None:
-                d.pop("resolved_on", None)
+            for k in ("resolved_on", "base_image"):
+                if d.get(k) is None:
+                    d.pop(k, None)
         return d
 
 

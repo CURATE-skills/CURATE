@@ -59,9 +59,10 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"p\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
+    "curate.transformations": "{\"p\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
     "curate.replicas": "{\"1st-csv\": \"inputs/1st-csv\", \"1st.csv\": \"inputs/1st.csv\", \"p.txt_\": \"inputs/p.txt_\", \"code__p__p.py\": \"functions/p.py\"}",
-    "curate.deliverables": "[{\"file\": \"p__output2__p-1.json\", \"deliver_as\": \"results/p-1.json\"}, {\"file\": \"p__output1__p_1.json\", \"deliver_as\": \"results/p_1.json\"}]"
+    "curate.deliverables": "[{\"file\": \"p__output2__p-1.json\", \"deliver_as\": \"results/p-1.json\"}, {\"file\": \"p__output1__p_1.json\", \"deliver_as\": \"results/p_1.json\"}]",
+    "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"p\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"
    },
    "jobs": [
     {

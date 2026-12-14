@@ -21,8 +21,10 @@ a version published there before the current layout; prepare builds
 **Each step is the user's decision, asked right before it runs.** A yes to
 one step is never a yes to the next, and nothing said earlier replaces asking.
 
-Settings (`CURATE_PEGASUS_HOST`, `CURATE_PEGASUS_RUNTIME`, `CURATE_PEGASUS_IMAGE`) are read by the
-script from the environment or `~/.config/curate/.env`; never open that file. If a Pegasus tool is
+Settings (`CURATE_PEGASUS_HOST`, `CURATE_PEGASUS_RUNTIME`; only the docker runtime is supported) are
+read by the script from the environment or `~/.config/curate/.env`; never open that file. There is no
+image setting: launch builds (or reuses) one image per package set on the host, from the workflow's
+base image chosen at Gate 2. If a Pegasus tool is
 missing, point the user to `/curate-skills:curate-doctor --pegasus`.
 
 ## Before the first step: permission for later turns
@@ -44,9 +46,9 @@ Never edit a settings file yourself.
 ## 1. Preflight (read-only)
 
 `pegasus_deploy.py preflight --run <run>`, plus `--inputs <folder>` if the user named a folder for
-the workflow's input files. **Print its `summary` exactly as a message** (it names the image and
-where it came from: chosen for this run at Gate 4 or "Start this run?", `CURATE_PEGASUS_IMAGE`, or
-the built-in default; the image is checked here too). If `ok` is false, list
+the workflow's input files. **Print its `summary` exactly as a message** (it names the step images:
+"N images from <base>; missing ones are built on <host> at launch", and ends with a `- warning:`
+line if an old `CURATE_PEGASUS_IMAGE` is still set; that warning never stops the run). If `ok` is false, list
 the `problems` exactly. If one says the workflow needs input files, ask the user for the folder
 that holds them (only a path; never read the files), then run the preflight again with `--inputs`.
 Otherwise stop (step 4).
@@ -65,7 +67,9 @@ ssh host. `pegasus_deploy.py status --run <run>` → `next_step`. For that step:
 4. Only if the user chose **Yes** for this step in their answer just now: the same command with
    `--confirmed`. Anything else is not a yes.
 5. Show the returned `progress` line exactly (e.g. `prepared · launched`) and the `message`, then go
-   back to `pegasus_deploy.py status`.
+   back to `pegasus_deploy.py status`. Launch's `message` starts with "images on <host>:" and ends
+   with one line per image: print all of it verbatim, every image line on its own line; never
+   summarize it or give only the counts.
 
 `launch` submits the workflow and returns at once: HTCondor's DAGMan runs it, and nothing waits.
 The run moves to `monitor`, and `state.pegasus.run_dir` records the Pegasus run folder, so the

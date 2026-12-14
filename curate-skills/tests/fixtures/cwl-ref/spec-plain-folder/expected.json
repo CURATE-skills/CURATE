@@ -69,9 +69,10 @@
    "pegasus": "5.0.4",
    "name": "t",
    "metadata": {
-    "curate.transformations": "{\"w\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"g\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"h\": {\"image\": \"docker:///python:3.12-slim\", \"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
+    "curate.transformations": "{\"w\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"g\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}, \"h\": {\"resources\": {\"cpus\": 1, \"memory_mb\": 2048}}}",
     "curate.replicas": "{\"code__w__w.py\": \"functions/w.py\", \"code__g__g.py\": \"functions/g.py\", \"code__h__h.py\": \"functions/h.py\"}",
-    "curate.deliverables": "[{\"file\": \"h__output1__p.txt\", \"deliver_as\": \"results/p.txt\"}]"
+    "curate.deliverables": "[{\"file\": \"h__output1__p.txt\", \"deliver_as\": \"results/p.txt\"}]",
+    "curate.images": "{\"template\": \"1\", \"base\": \"python:3.12-slim\", \"steps\": {\"g\": \"bbfcafd91c4e\", \"h\": \"bbfcafd91c4e\", \"w\": \"bbfcafd91c4e\"}, \"images\": {\"bbfcafd91c4e\": {\"packages\": []}}}"
    },
    "jobs": [
     {

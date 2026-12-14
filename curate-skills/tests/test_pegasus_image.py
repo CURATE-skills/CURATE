@@ -1,7 +1,7 @@
-"""A Pegasus run's own image (Gate 4 / "Start this run?"), the shared image check, pinning, and the
-run's outputs/ folder. No Pegasus, HTCondor, Docker or ssh."""
+"""Step 10: no per-run image. Gate 4 and "Start this run?" have no image option, an old
+CURATE_PEGASUS_IMAGE is one warning and changes nothing, prepare pins host, runtime and the base
+image, Gate 5 shows the step images; and the run's outputs/ folder. No Pegasus, HTCondor, Docker or ssh."""
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -9,87 +9,17 @@ import pytest
 import runstate
 
 import envfile
-import images
 import pegasus_deploy as PD
+import pegasus_monitor as PM
 import spec as S
-from conftest import call, ok
+from conftest import ok
 from test_pegasus_deploy import Fake, peg_run, run_steps  # noqa: F401  (fixtures)
 from test_pegasus_monitor import ALL, JOBS, Host, launched, poll, report, st  # noqa: F401
 from test_start import source_run, state  # noqa: F401  (fixture)
 
 yaml = pytest.importorskip("yaml")
-DEFAULT_IMG = "docker:///python:3.12-slim"
+GONE = "CURATE_PEGASUS_IMAGE is no longer used; the base image is chosen at Gate 2"
 
-
-# ── images.check_image: each case ──
-
-@pytest.mark.parametrize("addr,runtime,image", [
-    ("docker://python:3.12-slim", "docker", "docker:///python:3.12-slim"),          # normalized
-    ("docker:///python:3.12-slim", "docker", "docker:///python:3.12-slim"),
-    ("  docker://ghcr.io/org/img:1.0  ", "docker", "docker:///ghcr.io/org/img:1.0"),
-    ("docker://localhost:5000/team/img", "docker", "docker:///localhost:5000/team/img"),
-    ("docker://python@sha256:" + "a" * 64, "docker", "docker:///python@sha256:" + "a" * 64),
-    ("docker://python:3.12", "singularity", "docker:///python:3.12"),               # Apptainer pulls docker too
-    ("library://sylabs/default/alpine:3.18", "singularity", "library://sylabs/default/alpine:3.18"),
-    ("shub://vsoch/hello-world", "singularity", "shub://vsoch/hello-world"),
-    ("oras://ghcr.io/org/img:1", "singularity", "oras://ghcr.io/org/img:1"),
-])
-def test_accepted(addr, runtime, image):
-    assert images.check_image(addr, runtime) == {"ok": True, "image": image, "error": None}
-
-
-@pytest.mark.parametrize("addr,runtime,needle", [
-    ("", "docker", "is empty"),
-    ("python:3.12", "docker", "has no accepted scheme"),
-    ("https://example.org/img.tar", "docker", "has no accepted scheme"),
-    ("docker://Python:3.12", "docker", "has no valid image reference"),
-    ("docker://", "docker", "has no valid image reference"),
-    ("library://sylabs/default/alpine", "docker", "needs runtime singularity"),
-    ("oras://ghcr.io/x", "docker", "needs runtime singularity"),
-    ("shub://", "singularity", "has no valid shub:// reference"),
-    ("file://relative/img.tar", "docker", "is not an absolute file:/// path"),
-    ("file:///abs/img.sif", "docker", "is not a .tar / .tar.gz / .tgz file"),
-    ("file:///abs/img.tar", "singularity", "is not a .sif file"),
-])
-def test_refused_with_what_is_accepted(addr, runtime, needle):
-    out = images.check_image(addr, runtime)
-    assert not out["ok"] and out["image"] is None and needle in out["error"]
-    assert f"With runtime {runtime}, use docker:///<repo>:<tag>" in out["error"]
-    if runtime == "singularity":
-        assert "library://…, shub://…, oras://…" in out["error"]
-
-
-def test_unknown_runtime():
-    assert images.check_image(DEFAULT_IMG, "podman")["error"] == "runtime 'podman' is not docker or singularity"
-
-
-def test_file_images_must_exist_and_be_readable(tmp_path):
-    tar = tmp_path / "img.tar"
-    assert "does not exist or is not readable on this machine" in images.check_image(f"file://{tar}", "docker")["error"]
-    tar.write_bytes(b"x")
-    assert images.check_image(f"file://{tar}", "docker") == {"ok": True, "image": f"file://{tar}", "error": None}
-    sif = tmp_path / "img.sif"
-    sif.write_bytes(b"x")
-    assert images.check_image(f"file://{sif}", "singularity")["ok"]
-    if os.geteuid() != 0:  # root reads anything
-        tar.chmod(0)
-        assert not images.check_image(f"file://{tar}", "docker")["ok"]
-
-
-def test_file_image_on_an_ssh_host_is_checked_there():
-    calls = []
-
-    def runner(cmd, timeout=600):
-        calls.append(cmd)
-        return (0 if "/data/ok.sif" in cmd[-1] else 1), "", ""
-    assert images.check_image("file:///data/ok.sif", "singularity", "maxwell", runner)["ok"]
-    bad = images.check_image("file:///data/no.sif", "singularity", "maxwell", runner)
-    assert bad["error"] == "image file /data/no.sif does not exist or is not readable on maxwell"
-    assert calls[0][:6] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "maxwell"]
-    assert calls[0][-1] == "test -f /data/ok.sif && test -r /data/ok.sif"
-
-
-# ── Gate 4: check, approve with the run's own image ──
 
 def at_gate4(run):
     s = state(run)
@@ -97,133 +27,114 @@ def at_gate4(run):
     runstate.save(run, s)
 
 
-def test_pegasus_image_command_is_read_only_and_shows_the_summary(source_run, capsys):  # noqa: F811
+# ── no per-run image ──
+
+def test_the_image_option_and_command_are_gone(source_run, capsys):  # noqa: F811
     at_gate4(source_run)
     before = (source_run / "state.json").read_text()
-    out = ok(S, ["pegasus-image", "--session", str(source_run), "--image", "docker://me/tools:2"], capsys)
-    assert out["image"] == "docker:///me/tools:2" and out["question"] == "Run on Pegasus with docker:///me/tools:2?"
-    assert out["options"] == ["Yes, use this image", "Choose another image", "Back"]
-    assert out["summary"].startswith("**Pegasus** on this machine: `mapreduce-word-count-")
-    assert "image `docker:///me/tools:2` (this run only)" in out["summary"]
-    code, bad = call(S, ["pegasus-image", "--session", str(source_run), "--image", "python:3.12"], capsys)
-    assert code == 1 and "has no accepted scheme" in bad["error"] and bad["accepted"].startswith("docker:///")
+    out = ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)
+    assert not any("image…" in o or "different image" in o for o in out["options"])
+    for argv in (["pegasus-image", "--session", str(source_run), "--image", "docker://me/tools:2"],
+                 ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep",
+                  "--deploy", "pegasus", "--image", "docker://me/tools:2"]):
+        with pytest.raises(SystemExit) as e:  # argparse: unknown command / argument
+            S.main(argv)
+        assert e.value.code == 2
+    capsys.readouterr()
     assert (source_run / "state.json").read_text() == before
 
 
-def test_pegasus_image_summary_shows_package_warnings(source_run, capsys):  # noqa: F811
+def test_approve_pegasus_records_no_image(source_run, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:1")  # old setting: ignored
     at_gate4(source_run)
-    s = state(source_run)
-    s["spec"]["nodes"][1]["dependencies"] = ["numpy"]
-    s["validation"]["spec_hash"] = S.spec_hash(s["spec"])
-    from conftest import redraft
-    redraft(source_run, s)  # emit again after the spec changed
-    runstate.save(source_run, s)
-    out = ok(S, ["pegasus-image", "--session", str(source_run), "--image", "docker:///me/tools:2"], capsys)
-    name = s["spec"]["nodes"][1]["name"]
-    assert f"- note: step {name} imports numpy: these must already be in the image docker:///me/tools:2" in out["summary"]
-
-
-def test_approve_with_image_records_it_for_this_run_only(source_run, capsys, monkeypatch, tmp_path):  # noqa: F811
-    f = tmp_path / ".env"
-    f.write_text("CURATE_PEGASUS_IMAGE=docker:///from/settings:1\n")
-    monkeypatch.setattr(envfile, "default_path", lambda: f)
-    at_gate4(source_run)
-    out = ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "pegasus",
-                 "--image", "docker://me/tools:2"], capsys)
+    out = ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "pegasus"],
+             capsys)
     assert out["deploy"] == "pegasus" and out["stage"] == "deploy"
-    s = state(source_run)
-    assert s["pegasus"] == {"image_choice": "docker:///me/tools:2", "image_source": "chosen at Gate 4, this run only"}
-    assert s["history"][-1]["image"] == "docker:///me/tools:2"
-    assert f.read_text() == "CURATE_PEGASUS_IMAGE=docker:///from/settings:1\n"  # the settings file never changes
-    assert "CURATE_PEGASUS_IMAGE" not in os.environ
-
-
-def test_approve_with_a_bad_image_changes_nothing(source_run, capsys):  # noqa: F811
-    at_gate4(source_run)
-    before = (source_run / "state.json").read_text()
-    code, out = call(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "pegasus",
-                         "--image", "file:///nowhere/img.tar"], capsys)
-    assert code == 2 and "does not exist or is not readable" in out["error"]
-    assert (source_run / "state.json").read_text() == before
-    code, out = call(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "yes",
-                         "--image", DEFAULT_IMG], capsys)
-    assert code == 2 and out["error"] == "--image only applies to --deploy pegasus"
-
-
-def test_normal_pegasus_option_unchanged(source_run, capsys):  # noqa: F811
-    at_gate4(source_run)
-    ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "pegasus"], capsys)
     s = state(source_run)
     assert s["pegasus"] is None and "image" not in s["history"][-1] and s["deploy_choice"] == "pegasus"
 
 
-# ── pinned at prepare: state.pegasus and the workflow's transformations ──
+# ── prepare pins host, runtime and the base; an old setting is a warning ──
 
-@pytest.fixture
-def chosen(source_run, capsys, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("where", ["env", "file"])
+def test_an_old_image_setting_is_one_preflight_warning_and_the_run_continues(peg_run, monkeypatch, tmp_path, where):  # noqa: F811
     monkeypatch.setattr(PD, "RUN", Fake(tmp_path))
-    at_gate4(source_run)
-    ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep", "--deploy", "pegasus",
-           "--image", "docker://me/tools:2"], capsys)
-    return source_run
+    f = tmp_path / ".env"
+    f.write_text("CURATE_PEGASUS_IMAGE=docker:///me/img:1\n" if where == "file" else "")
+    monkeypatch.setattr(envfile, "default_path", lambda: f)
+    if where == "env":
+        monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:1")
+    pf = PD.preflight(str(peg_run))
+    assert pf["ok"] and pf["problems"] == [] and len(pf["warnings"]) == 1
+    assert pf["warnings"][0].startswith(GONE) and pf["summary"].count(f"- warning: {GONE}") == 1
+    assert "me/img:1" not in pf["summary"]
+    run_steps(peg_run, "prepare", "launch")  # the run goes on, with the step images
+    assert state(peg_run)["stage"] == "monitor"
 
 
-def test_prepare_pins_the_chosen_image(chosen, monkeypatch):
-    pf = PD.preflight(str(chosen))
-    assert pf["ok"] and "image `docker:///me/tools:2` (chosen at Gate 4, this run only)" in pf["summary"]
-    run_steps(chosen, "prepare")
-    rec = state(chosen)["pegasus"]
-    assert rec["image"] == "docker:///me/tools:2" and rec["image_source"] == "chosen at Gate 4, this run only"
-    import cwl_pegasus as CP
-    wf = yaml.safe_load((Path(state(chosen)["execution"]["bundle_dir"]) / "workflow.yml").read_text())
-    assert {t["image"] for t in CP.metadata(wf)["transformations"].values()} == {"docker:///me/tools:2"}
-    # CURATE_PEGASUS_IMAGE does not matter for a run with its own image; the runtime still does
-    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///something/else:9")
-    assert PD.preflight(str(chosen))["ok"]
-    monkeypatch.setenv("CURATE_PEGASUS_RUNTIME", "singularity")
-    assert "runtime: pinned 'docker', now 'singularity'" in PD.preflight(str(chosen))["problems"][0]
-
-
-def test_without_a_choice_the_setting_image_is_pinned_and_watched(peg_run, monkeypatch, tmp_path):  # noqa: F811
+def test_prepare_pins_host_runtime_and_base(peg_run, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(PD, "RUN", Fake(tmp_path))
     run_steps(peg_run, "prepare")
-    assert state(peg_run)["pegasus"]["image_source"] == "the built-in default"
-    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///something/else:9")
-    assert "image: pinned 'docker:///python:3.12-slim', now 'docker:///something/else:9'" in \
-        PD.preflight(str(peg_run))["problems"][0]
+    rec = state(peg_run)["pegasus"]
+    assert rec["runtime"] == "docker" and rec["host"] is None and rec["base_image"].startswith("python:")
+    assert "image" not in rec and "image_source" not in rec
+    import cwl_pegasus as CP
+    wf = yaml.safe_load((Path(state(peg_run)["execution"]["bundle_dir"]) / "workflow.yml").read_text())
+    assert all("image" not in t for t in CP.metadata(wf)["transformations"].values())
+    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///something/else:9")  # not watched
+    assert PD.preflight(str(peg_run))["ok"]
+    monkeypatch.setenv("CURATE_PEGASUS_RUNTIME", "singularity")  # the runtime still is
+    assert any("runtime: pinned 'docker', now 'singularity'" in p for p in PD.preflight(str(peg_run))["problems"])
 
 
-def test_preflight_checks_the_setting_image(peg_run, monkeypatch, tmp_path):  # noqa: F811
-    monkeypatch.setattr(PD, "RUN", Fake(tmp_path))
-    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "file:///nowhere/img.tar")
-    pf = PD.preflight(str(peg_run))
-    assert not pf["ok"] and "image file /nowhere/img.tar does not exist or is not readable" in pf["problems"][0]
-
-
-def test_monitor_and_gate5_show_the_image(chosen, monkeypatch, capsys):
-    run_steps(chosen, "prepare", "launch")
-    out = poll(chosen, Host([ALL], collect=report()), monkeypatch)
+def test_gate5_shows_the_step_images(launched, monkeypatch, capsys):  # noqa: F811
+    out = poll(launched, Host([ALL], collect=report()), monkeypatch)
     assert out["result"] == "success"
-    md = ok(S, ["show", "--session", str(chosen), "--gate", "5"], capsys)["markdown"]
-    assert "- Image: `docker:///me/tools:2` (chosen at Gate 4, this run only)" in md
+    md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
+    assert "- Images: 1 from python:" in md and "(1 built, 0 reused)" in md and "- Image: `" not in md
 
 
-# ── "Start this run?" for --start-at deploy ──
+@pytest.mark.parametrize("host, shown", [(None, "this machine"), ("maxwell", "maxwell")])
+@pytest.mark.parametrize("one, two, counts", [("built", "built", "2 built, 0 reused"),
+                                              ("reused", "reused", "0 built, 2 reused"),
+                                              ("built", "reused", "1 built, 1 reused")])
+def test_gate5_lists_each_image(launched, monkeypatch, capsys, host, shown, one, two, counts):  # noqa: F811
+    poll(launched, Host([ALL], collect=report()), monkeypatch)
+    h1, h2 = "47e8937b1a40", "c69561804e6e"
+    s = state(launched)
+    s["pegasus"].update(host=host, images={
+        st_: {"image_hash": h, "image_source": src, "base_image": "python:3.13-slim"}
+        for st_, h, src in (("compare", h1, one), ("fetch", h2, two), ("plot", h2, two))})
+    want = [f"- Images: 2 from python:3.13-slim ({counts})",
+            f"  - {h1} ({one}): compare -> {shown}:~/curate-images/{h1}.tar",
+            f"  - {h2} ({two}): fetch, plot -> {shown}:~/curate-images/{h2}.tar"]
+    assert PM.images_lines(s["pegasus"]) == want
+    s["monitor"]["summary"] = PM.summary_md(s["pegasus"], "success", {}, None, None)
+    runstate.save(launched, s)
+    md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
+    assert "\n".join(want) in md
 
-def test_start_at_deploy_with_a_different_image(source_run, capsys):  # noqa: F811
+
+def test_the_instructions_keep_the_images_block_verbatim():
+    """The end-of-run summary and the launch message are written by the model from these files."""
+    plugin = Path(__file__).resolve().parents[1]
+    text = {f: " ".join((plugin / f).read_text().split()) for f in (
+        "skills/curate/SKILL.md", "references/stages/finalize.md", "references/stages/deploy-pegasus.md")}
+    assert 'must include that line and the per-image lines under it, copied verbatim' in text["skills/curate/SKILL.md"]
+    fin = text["references/stages/finalize.md"]
+    assert "copy that line and the indented per-image lines under it verbatim" in fin and "include the images block verbatim" in fin
+    assert "print all of it verbatim, every image line on its own line" in text["references/stages/deploy-pegasus.md"]
+
+
+def test_start_at_deploy_has_no_image_option(source_run, capsys):  # noqa: F811
     from test_start import start
     code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
-    assert out["start_options"][2] == "Yes, run on Pegasus with a different image…"
+    assert code == 0 and len(out["start_options"]) == 3 and out["start_options"][2] == "Stop"
     new = Path(out["run"])
-    code, bad = call(S, ["confirm-start", "--session", str(new), "--deploy", "pegasus", "--image", "python"], capsys)
-    assert code == 2 and "has no accepted scheme" in bad["error"] and state(new)["deploy_choice"] is None
-    assert ok(S, ["pegasus-image", "--session", str(new), "--image", "docker://me/tools:2"], capsys)["ok"]
-    res = ok(S, ["confirm-start", "--session", str(new), "--deploy", "pegasus", "--image", "docker://me/tools:2"], capsys)
+    res = ok(S, ["confirm-start", "--session", str(new), "--deploy", "pegasus"], capsys)
     assert res["deploy_choice"] == "pegasus"
     s = state(new)
-    assert s["pegasus"] == {"image_choice": "docker:///me/tools:2",
-                            "image_source": 'chosen at "Start this run?", this run only'}
-    assert s["history"][-1]["image"] == "docker:///me/tools:2"
+    assert s["pegasus"] is None and "image" not in s["history"][-1]
 
 
 # ── the run's outputs/ ──
@@ -311,3 +222,92 @@ def test_a_recheck_fills_in_the_one_outputs_folder(launched, monkeypatch, capsys
 def test_report_only_writes_no_output_folder(launched, monkeypatch):  # noqa: F811
     poll(launched, Host([ALL], collect=report()), monkeypatch, report_only=True)
     assert not outdir_of(launched).exists()
+
+
+# ── state written before step 10: old fields are read or ignored, never errors ──
+
+OLD_IMG = "docker:///python:3.12-slim"
+
+
+def make_old(rec: dict, image_choice: bool = False) -> dict:
+    """A Pegasus record as runs before step 10 wrote it: one image, where it came from, no step images."""
+    rec = {k: v for k, v in rec.items() if k not in ("images", "base_image")}
+    rec.update(image=OLD_IMG, image_source="the built-in default")
+    if image_choice:
+        rec.update(image_choice=OLD_IMG, image_source="chosen at Gate 4, this run only")
+    return rec
+
+
+def old_bundle(bundle: Path):
+    """The bundle's workflow.yml as prepare wrote it before step 10: an image per transformation, no
+    curate.images."""
+    p = bundle / "workflow.yml"
+    doc = yaml.safe_load(p.read_text())
+    meta = doc["metadata"]
+    meta.pop("curate.images", None)
+    tr = json.loads(meta["curate.transformations"])
+    meta["curate.transformations"] = json.dumps({k: {**v, "image": OLD_IMG} for k, v in tr.items()})
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def test_a_run_prepared_before_step_images_is_monitored_collected_and_finalized(launched, monkeypatch, capsys):  # noqa: F811
+    s = state(launched)
+    s["pegasus"] = make_old(s["pegasus"], image_choice=True)
+    s["history"][-1]["image"] = OLD_IMG
+    runstate.save(launched, s)
+    ex_dir = Path(s["execution"]["dir"])
+    if (ex_dir / "state.json").is_file() and runstate.load(ex_dir).get("pegasus"):
+        e = runstate.load(ex_dir)
+        e["pegasus"] = make_old(e["pegasus"], image_choice=True)
+        runstate.save(ex_dir, e)
+    old_bundle(Path(s["execution"]["bundle_dir"]))
+    work = Path(s["pegasus"]["work_dir"])
+    (work / "deliver" / "results").mkdir(parents=True)
+    (work / "deliver" / "results" / "word_count_1.json").write_text("{}")
+    out = poll(launched, Host([ALL], collect=report()), monkeypatch)
+    assert out["result"] == "success" and out["stage"] == "finalize"
+    s = state(launched)
+    assert s["monitor"]["result"] == "success" and s["pegasus"]["image"] == OLD_IMG  # kept as written
+    assert (Path(s["execution"]["dir"]) / "outputs" / "results" / "word_count_1.json").is_file()  # collected
+    assert S.require_problems(S.load_state(launched), "finalize") == []
+    md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
+    assert f"- Image: `{OLD_IMG}`" in md and "- Images:" not in md  # the one image it ran in
+    assert "curate-images" not in md and PM.images_lines(state(launched)["pegasus"]) == [f"- Image: `{OLD_IMG}`"]
+    assert PM.image_list({}, "maxwell") == []
+
+
+def test_start_at_deploy_from_a_version_approved_with_an_image_choice(peg_run, monkeypatch, tmp_path, capsys):  # noqa: F811
+    """The approving session has history[-1]["image"] and an old run record with image fields (the
+    first run of the version, launched before step 10); --start-at deploy --workflow starts a new run
+    from that version and runs it with step images."""
+    monkeypatch.setattr(PD, "RUN", Fake(tmp_path))
+    run_steps(peg_run, "prepare", "launch")
+    s = state(peg_run)
+    s["pegasus"] = make_old(s["pegasus"], image_choice=True)
+    s["history"][-1]["image"] = OLD_IMG
+    for h in s["history"]:
+        if h.get("gate") == 4:
+            h["image"] = OLD_IMG
+    runstate.save(peg_run, s)
+    ex_dir = Path(s["execution"]["dir"])
+    e = runstate.load(ex_dir)
+    if e.get("pegasus"):
+        e["pegasus"] = make_old(e["pegasus"], image_choice=True)
+        runstate.save(ex_dir, e)
+    old_bundle(Path(s["execution"]["bundle_dir"]))
+    monkeypatch.chdir(s["project_dir"])
+
+    from test_start import start
+    code, out = start(capsys, peg_run, "deploy", "--workflow", s["workflow_id"])
+    assert code == 0, out
+    assert out["start_options"][1].startswith("Yes, run on Pegasus (this machine · 1 image from python:")
+    new = Path(out["run"])
+    res = ok(S, ["confirm-start", "--run", out["reference"], "--deploy", "pegasus"], capsys)
+    assert res["deploy_choice"] == "pegasus"
+    ns = state(new)
+    assert ns["pegasus"] is None and "image" not in ns["history"][-1]
+    run_steps(new, "prepare", "launch")
+    rec = state(new)["pegasus"]
+    assert rec["steps"]["launch"]["ok"] and rec["base_image"].startswith("python:") and "image" not in rec
+    assert {i["image_source"] for i in rec["images"].values()} <= {"built", "reused"}
+    assert state(peg_run)["pegasus"]["image"] == OLD_IMG  # the old run is never rewritten

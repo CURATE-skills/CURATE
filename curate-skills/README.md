@@ -113,9 +113,9 @@ you approve Gate 4.
 | Gate | After | You review |
 |---|---|---|
 | 1 | skeleton | the steps and their order |
-| 2 | reuse + resolve | per function: new, from the catalog, adapted, or cached; files and data flow; packages |
+| 2 | reuse + resolve | per function: new, from the catalog, adapted, or cached; files and data flow; packages; the **base image** every function runs on (default `python:3.13-slim`) |
 | 3 | generate | the code and each function's stub-test result (ask to see any function) |
-| 4 | emit | the validated workflow draft and a short summary per target (no file lists; those are in the run's `review/gate4.md`); **approve & deploy to FaaSr (cloud)**, **approve & run on Pegasus (this machine or your host · image)**, **… with a different image…**, **approve, no deploy**, or type **stop** (see below). Approving publishes the draft as the next version; if it is identical to an existing version, you choose to keep both or use that one |
+| 4 | emit | the validated workflow draft and a short summary per target (no file lists; those are in the run's `review/gate4.md`); **approve & deploy to FaaSr (cloud)**, **approve & run on Pegasus (this machine or your host · N images from the base)**, **approve, no deploy**, or **stop here**. Approving publishes the draft as the next version; if it is identical to an existing version, you choose to keep both or use that one |
 | 5 | finalize | the summary; which verified functions to save to the catalog |
 
 A change at Gates 2–4 sends the run back to the right stage (structural changes to the skeleton,
@@ -247,9 +247,41 @@ own `workflow.yml` from it on this machine; the Pegasus machine only plans and r
 
 ### 1. Prerequisites
 On the Pegasus machine: Pegasus 5.1+ (the generated `workflow.yml` needs `pegasus-plan` 5.0.4 or
-later; check with `pegasus-version`), HTCondor, Docker (or Apptainer), and a `python3` that can
-import `Pegasus.api` and `yaml` with `PYTHONPATH=$(pegasus-config --python)`. For another host:
-ssh login that doesn't ask for a password (`ssh <host> true` works).
+later; check with `pegasus-version`), HTCondor, Docker (usable by your user: `docker info`
+works without sudo), a writable home folder (step images go in `~/curate-images/`), and a
+`python3` that can import `Pegasus.api` and `yaml` with `PYTHONPATH=$(pegasus-config --python)`.
+For another host: ssh login that doesn't ask for anything while CURATE runs (`ssh <host> true`
+just works; if yours asks for a password or Duo, see the ssh setup below). Only the Docker runtime
+is supported; Apptainer/Singularity is not.
+
+**Running from a laptop.** Set `CURATE_PEGASUS_HOST` to the Pegasus host (e.g. `maxwell`). The
+laptop needs no Docker and no Pegasus: it builds the workflow folder and one Dockerfile per image
+at prepare, copies the run over ssh, and the host builds the images at launch, as your user there,
+into your own `~/curate-images/`. Images are not shared between users: another user's first run
+builds its own.
+
+**ssh setup for a host that asks for a password or Duo.** Let ssh keep one connection open and
+share it, in the laptop's `~/.ssh/config`. This example is for Oregon State users (replace `<user>`);
+for another site, use your own host names. Off campus, `maxwell` is reached through the jump host
+`osu-access`; leave out `ProxyJump` if your host needs none.
+
+```
+Host osu-access
+    HostName access.engr.oregonstate.edu
+    User <user>
+Host maxwell
+    HostName maxwell.eecs.oregonstate.edu
+    User <user>
+    ProxyJump osu-access
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h:%p
+    ControlPersist 3h
+```
+
+Once per session, before starting CURATE, run `ssh maxwell true` in a terminal and log in (password
++ Duo). The connection stays open until it has been unused for 3 hours, and CURATE's ssh and scp
+commands reuse it. They never ask for a password (`BatchMode`): without an open connection they fail at once.
+If that happens, run `ssh maxwell true` again and repeat the step.
 
 ### 2. Settings
 In `~/.config/curate/.env` (see `.env.template`; none are secrets):
@@ -257,32 +289,65 @@ In `~/.config/curate/.env` (see `.env.template`; none are secrets):
 | Variable | Default | Meaning |
 |---|---|---|
 | `CURATE_PEGASUS_HOST` | this machine | an ssh host to run on instead |
-| `CURATE_PEGASUS_RUNTIME` | `docker` | `docker` or `singularity` (Apptainer) |
-| `CURATE_PEGASUS_IMAGE` | `docker:///python:3.12-slim` | the image every function runs in; it must already have their packages |
+| `CURATE_PEGASUS_RUNTIME` | `docker` | only `docker` is supported |
+
+There is no image setting: images come from the workflow (below). An old `CURATE_PEGASUS_IMAGE`
+line is ignored, with one warning from doctor and the Pegasus preflight; delete it.
 
 ```
 /curate-skills:curate-doctor --pegasus
 ```
-checks them: Pegasus, its Python API, HTCondor and the container runtime, here or over ssh.
+checks them: Pegasus, its Python API, HTCondor, that your user can run Docker, and that
+`~/curate-images/` is writable, here or over ssh.
 
 **Auto mode** blocks the Pegasus run after its first step, as for deploy; the run offers to add
 two rules (`pegasus_deploy.py`, `monitor.py`), or in Claude Code:
 `! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/allow_deploy.py --pegasus`.
 
-### 3. Run
-At Gate 4, choose **approve & run on Pegasus** (the label names the machine and the image). Gate 4
-shows a short summary (run name, jobs, image, deliverables), or why the workflow can't run on
-Pegasus (e.g. a conditional edge). To use another image for this run only, choose **approve & run
-on Pegasus with a different image…** and give its address; it is checked, the summary is shown
-again with it (with package warnings), and you confirm. Your settings file is not changed.
-Accepted addresses: `docker:///<repo>:<tag>` (or `docker://…`), or a `file:///…` `docker save` tar;
-with `CURATE_PEGASUS_RUNTIME=singularity` also `library://`, `shub://`, `oras://` and `file:///….sif`.
+### 3. How the images work
+- **The base image is part of the workflow.** Gate 2 shows it with the other assumptions
+  (default `python:3.13-slim`; a base named in your sketch is used instead). Ask for another one
+  there (if the name is refused, the base stays as it was); changing it later means a new version.
+  It is written into the version's `workflow.yml` (`DockerRequirement`); versions made before this
+  keep what they recorded (usually `python:3.12-slim`, the old default).
+- **Only public registry images** with a fixed tag (e.g. `python:3.12-slim`,
+  `ghcr.io/org/img:1.0`): no private registries, no tar files or local paths. The base's pip must be
+  allowed to install packages (not an "externally managed" system Python). If the host can't
+  download it, launch stops: "maxwell couldn't download base image X. Only public registry images
+  are supported." It never falls back to the default.
+- **Packages:** each function declares only pip packages, as plain names (no versions, extras or
+  URLs); Gate 3 flags anything else. Steps with the same set of packages share one image, built
+  `FROM` the base with one `pip install` line; a step with no packages gets the base on its own.
+  The workflow folder has one `images/<hash>/Dockerfile` per image.
+- **At launch** (on the Pegasus host), before anything is submitted: each image is reused from
+  `~/curate-images/<hash>.tar` if it exists, otherwise built (`docker build`, up to 30 minutes for
+  all of them) and checked: Python, pip, and that each declared package imports. Then each step's
+  function module is imported in its image, every launch: a module that imports an undeclared
+  package stops the run with "step S imports M, which isn't in its image; declare it and make a new
+  version". The first run of a version builds; later runs reuse. Launch and Gate 5 say how many were
+  built and reused, and list each image: its steps and its tar. If launch times out, the build may
+  still be running on the host; it's safe to run launch again.
+- **Files in `~/curate-images/`**, per image: `<hash>.tar` (the image Pegasus loads),
+  `<hash>.Dockerfile`, `<hash>.freeze` (`pip freeze` inside the image) and `<hash>.log` (the build
+  log; when an image can't be made, it starts with the time, the base and what failed, and includes
+  Docker's output, also when the base couldn't be downloaded). Nothing deletes them: to free space,
+  delete files there yourself (and the `curate-env:<hash>` tags with `docker image rm`); a later
+  launch rebuilds what it needs. Two launches at once build each image once (a lock per image).
+- **Known gap:** stub tests at Gate 3 run on your machine through uv and are not fully isolated
+  (your Python's user site-packages, `PYTHONPATH`, and parity mode can make a package available that
+  the function didn't declare). The import check at launch catches that before the run starts.
+
+### 4. Run
+At Gate 4, choose **approve & run on Pegasus** (the label names the machine and how many images,
+from which base). Gate 4 shows a short summary (run name, jobs, images, deliverables), or why the
+workflow can't run on Pegasus (e.g. a conditional edge or a step with its own image).
 After a read-only preflight, it asks before each step:
 1. **Prepare:** builds the workflow folder from the approved version into
    `workflows/<workflow-id>/runs/<run-id>/bundle/` (validated, with `manifest.json`); input
    files, if the workflow needs any, are copied from a folder you name
 2. **Copy** (ssh host only): to `<host>:~/curate-runs/<workflow-id>/<run-id>/`
-3. **Launch:** plans and submits to HTCondor, and returns at once; HTCondor runs the workflow
+3. **Launch:** builds or reuses the step images (above), then plans and submits to HTCondor and
+   returns; HTCondor runs the workflow, each step in its own image
 
 The monitor then follows it (as for FaaSr; it reads the Pegasus run folder recorded at launch, so
 it also works after a logout or reboot). When the workflow has finished, the results are in the
@@ -290,7 +355,7 @@ run's `outputs/` (`results/`, `run-report.json`, and `FAILED.txt` if it failed: 
 partial), then Gate 5. A re-check fills `outputs/` in and never overwrites a file; the Pegasus
 workflow is named after the version, and each run has its own folders. A run started with
 `--start-at deploy --from-run <session_id>` (or `--workflow <workflow-id>`) asks whether to deploy
-to FaaSr or run on Pegasus (with the set image or a different one).
+to FaaSr or run on Pegasus.
 
 ## Settings
 
@@ -304,8 +369,8 @@ to FaaSr or run on Pegasus (with the set image or a different one).
 A flag beats the environment variable, which beats the default. `CURATE_DEPLOY_NAME_SUFFIX` and
 `CURATE_MONITOR_MINUTES` can also go in `~/.config/curate/.env` (the environment overrides it). A run pins the first two when
 it starts and the monitor time when monitoring starts. Stub tests run every rank of a ranked
-step, install the function's packages in an isolated environment and require every declared
-output.
+step, install the function's packages in a separate uv environment (not fully isolated; see "Known
+gap" under Run on Pegasus) and require every declared output.
 
 The plugin also declares Claude Code plugin settings (`catalog_dir`, `mga_retries`,
 `monitor_minutes`), but **they don't apply when the plugin is loaded with

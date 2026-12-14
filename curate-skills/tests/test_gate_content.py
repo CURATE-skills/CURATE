@@ -178,11 +178,15 @@ LAYOUT = "panel layout -> three panels stacked vertically, shared x-axis"
 SOURCE = "data source -> https://www.ncei.noaa.gov/.../USC00351862.csv"
 
 
+BASE_312 = ("**Base image:** python:3.12-slim: every function runs on it, with only the pip packages listed for "
+            "it installed on top")  # a spec from before base_image: the base it was emitted with
+
+
 def test_gate2_prints_the_assumptions_by_impact(make_run, capsys):
     spec = weather().model_copy(update={"assumptions": [WINDOW, UNITS], "presentation_assumptions": [LAYOUT, SOURCE]})
     md = show(make_run(spec=spec), 2, capsys)["markdown"]
     section = md.split("### Assumptions")[1].split("\n\n— end of")[0]
-    assert section.strip().splitlines()[1:] == ["", "**Affects the results**", f"- {WINDOW}", f"- {UNITS}", "",
+    assert section.strip().splitlines()[1:] == ["", BASE_312, "", "**Affects the results**", f"- {WINDOW}", f"- {UNITS}", "",
                                                 "**Presentation and format**", f"- {LAYOUT}", f"- {SOURCE}"]
     assert "ask for it as a change" in section and "?" not in section  # informational: no question
     md = show(make_run(spec=weather()), 2, capsys)["markdown"]
@@ -361,7 +365,7 @@ def test_gate4_for_plain_steps_shows_both_targets_and_the_unchanged_function_fil
     emit.main(["bundle", "--session", str(run)])
     capsys.readouterr()
     md = show(run, 4, capsys)["markdown"]
-    assert re.search(r"\*\*Pegasus\*\* on this machine: `mapreduce-word-count[^`]*`, 11 jobs, image ", md), md
+    assert re.search(r"\*\*Pegasus\*\* on this machine: `mapreduce-word-count[^`]*`, 11 jobs, runtime docker", md), md
     new = re.search(r"deploys as `([^`]+)`", md).group(1)
     full = (run / "review" / "gate4.md").read_text()
     for step in ("generate_text", "split", "map", "shuffle", "reduce"):

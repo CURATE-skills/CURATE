@@ -58,7 +58,7 @@ def faasr_built(folder: Path, spec: dict) -> dict:
     return cwl_faasr.build(load_with_names(folder, spec), s.name, s.folder, s.compute_target, s.data_store)
 
 
-def pegasus_built(folder: Path, spec: dict, name: str, image: str | None) -> dict:
+def pegasus_built(folder: Path, spec: dict, name: str) -> dict:
     """What execution.pegasus_built built for the version before deploy refused it."""
     import cwl_pegasus
-    return cwl_pegasus.build(load_with_names(folder, spec), name, image)
+    return cwl_pegasus.build(load_with_names(folder, spec), name)

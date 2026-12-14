@@ -6,6 +6,7 @@
   python3 pegasus_backend.py status  FOLDER/workflow.yml --work DIR
   python3 pegasus_backend.py collect FOLDER/workflow.yml --work DIR
   python3 pegasus_backend.py run     FOLDER/workflow.yml --work DIR [--runtime ...] [--timeout-min 60]
+  python3 pegasus_backend.py image   FOLDER/workflow.yml [--where NAME] [--timeout 1800]
 
 FOLDER is what scripts/cwl_pegasus.py wrote: workflow.yml (Pegasus's own abstract workflow, with no
 host paths), functions/ and inputs/. `emit` writes only what needs this host's absolute paths, from
@@ -15,8 +16,9 @@ pegasus-plan and returns at once (DAGMan runs the workflow; nothing waits), reco
 DIR/submit.json with the Pegasus run folder. `status` reads DAGMan's exit line and jobstate.log
 (read-only). `collect`, once DAGMan has finished, copies the declared outputs to
 DIR/deliver/<deliver_as> and writes DIR/run-report.json. `run` is submit + wait + collect, for
-manual use. emit/submit need PYTHONPATH=$(pegasus-config --python); status/collect need only
-python3 + PyYAML.
+manual use. `image` builds the workflow's step images (curate.images) in ~/curate-images/ with
+Docker, or reuses them (pegasus_images.py). emit/submit need PYTHONPATH=$(pegasus-config --python);
+status/collect/image need only python3 + PyYAML.
 
 Site setup: local HTCondor pool, condorio data configuration (no shared filesystem), so the same
 workflow can target a remote/cloud pool by changing only the site catalog.
@@ -59,22 +61,27 @@ def load(path) -> dict:
     return doc
 
 
-def normalize_image(url):
-    """Pegasus parses docker://python:3.12 as host 'python:3.12'; it needs docker:///repo:tag."""
-    for scheme in ("docker://", "library://", "shub://", "oras://"):
-        if url.startswith(scheme) and not url.startswith(scheme + "/"):
-            return scheme + "/" + url[len(scheme):]
-    return url
+def step_containers(meta, runtime):
+    """{step: Container}: one container per step image, file://<real home>/curate-images/<hash>.tar
+    (built or reused by `image` before submit, as the launching user), staged from the local site.
+    Docker only: the images are Docker images."""
+    if runtime != "docker":
+        raise SystemExit(RUNTIME_ONLY_DOCKER)
+    images = meta.get("images") or {}
+    if not images.get("steps"):
+        raise SystemExit("the workflow has no curate.images: it was prepared before step images; prepare it "
+                         "again (a new run)")
+    sys.path.insert(0, str(HERE))
+    from pegasus_images import images_root
+    root, by_hash = images_root(), {}
+    for h in sorted(set(images["steps"].values())):
+        by_hash[h] = Container(f"curate-env-{h}", Container.DOCKER, image=f"file://{root}/{h}.tar",
+                               image_site="local")
+    return {step: by_hash[h] for step, h in images["steps"].items()}, list(by_hash.values())
 
 
-def container_for(image, runtime, cache):
-    image = normalize_image(image)
-    key = (image, runtime)
-    if key not in cache:
-        ctype = Container.DOCKER if runtime == "docker" else Container.SINGULARITY
-        kw = {"image_site": "local"} if image.startswith("file://") else {}
-        cache[key] = Container(f"img{len(cache)}", ctype, image=image, **kw)
-    return cache[key]
+RUNTIME_ONLY_DOCKER = ("CURATE_PEGASUS_RUNTIME is singularity, but step images are Docker images: only the Docker "
+                       "runtime is supported. Set CURATE_PEGASUS_RUNTIME=docker (or leave it unset).")
 
 
 def emit(wf, work, runtime):
@@ -107,9 +114,10 @@ def emit(wf, work, runtime):
     for lfn, rel in meta["replicas"].items():  # code files and the workflow's input files, in FOLDER
         rc.add_replica("local", lfn, "file://" + str((folder / rel).resolve()))
 
-    tc, containers = TransformationCatalog(), {}
+    by_step, containers = step_containers(meta, runtime)
+    tc = TransformationCatalog()
     for name, t in meta["transformations"].items():  # one per step; every job runs the runner shim
-        c = container_for(t["image"], runtime, containers)
+        c = by_step[name]
         res = t.get("resources") or {}
         tr = Transformation(name, site="local", pfn="file://" + str(SHIM), is_stageable=True, container=c)
         if "cpus" in res:
@@ -117,7 +125,7 @@ def emit(wf, work, runtime):
         if "memory_mb" in res:
             tr.add_pegasus_profile(memory=int(res["memory_mb"]))
         tc.add_transformations(tr)
-    tc.add_containers(*containers.values())
+    tc.add_containers(*containers)
 
     sc.write(str(work / "sites.yml"))
     rc.write(str(work / "replicas.yml"))
@@ -262,14 +270,24 @@ def run(wf, work, runtime, timeout_min):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["emit", "submit", "status", "collect", "run"])
+    ap.add_argument("cmd", choices=["emit", "submit", "status", "collect", "run", "image"])
     ap.add_argument("workflow", help="FOLDER/workflow.yml (scripts/cwl_pegasus.py)")
-    ap.add_argument("--work", required=True)
+    ap.add_argument("--work", help="the Pegasus work folder (all but image)")
     ap.add_argument("--runtime", choices=["docker", "singularity"], default="docker")
     ap.add_argument("--timeout-min", type=float, default=60, help="run only")
+    ap.add_argument("--where", help="image only: this host's name in messages (default: its hostname)")
+    ap.add_argument("--timeout", type=float, help="image only: seconds for all builds (default 1800)")
     a = ap.parse_args()
+    if a.cmd != "image" and not a.work:
+        ap.error(f"{a.cmd} needs --work")
     wf = load(a.workflow)
-    if a.cmd == "emit":
+    if a.cmd == "image":
+        sys.path.insert(0, str(HERE))
+        import pegasus_images
+        r = pegasus_images.build_all(wf, a.where, a.timeout or pegasus_images.DEFAULT_TIMEOUT)
+        print(json.dumps(r, indent=2))
+        sys.exit(0 if r["ok"] else 1)
+    elif a.cmd == "emit":
         print(emit(wf, a.work, a.runtime) / "pegasus.properties")
     elif a.cmd == "submit":
         print(json.dumps(submit(wf, a.work, a.runtime), indent=2))

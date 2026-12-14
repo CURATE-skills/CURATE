@@ -26,25 +26,24 @@ def save(run, s):
     runstate.save(run, s)
 
 
-# ── the options name the target and the image ──
+# ── the options name the target and its step images ──
 
-DEFAULT_IMG = "docker:///python:3.12-slim"
-DIFFERENT = "Approve & run on Pegasus with a different image…"
+PLAN = "1 image from python:3.13-slim"  # the MapReduce source run: no packages, one base-only image
 
 
-def test_options_name_target_and_image(source_run, capsys, monkeypatch):
+def test_options_name_target_and_images(source_run, capsys, monkeypatch):
     at_gate4(source_run)
     out = ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)
-    assert out["options"] == ["Approve & deploy to FaaSr (cloud)", f"Approve & run on Pegasus (this machine · {DEFAULT_IMG})",
-                              DIFFERENT, "Approve, no deploy"]  # Stop is typed, as the question says
-    assert out["question"].startswith('Approve this workflow, and where should it run? (type "stop" to stop here)')
+    assert out["options"] == ["Approve & deploy to FaaSr (cloud)", f"Approve & run on Pegasus (this machine · {PLAN})",
+                              "Approve, no deploy", "Stop here"]  # no per-run image option (step 10)
+    assert out["question"].startswith("Approve this workflow, and where should it run? (Type in")
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "local")
     assert ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)["options"][1] == \
-        f"Approve & run on Pegasus (this machine · {DEFAULT_IMG})"
+        f"Approve & run on Pegasus (this machine · {PLAN})"
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
-    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:2")
+    monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:2")  # an old setting changes nothing
     out = ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)
-    assert out["options"][1] == "Approve & run on Pegasus (maxwell · docker:///me/img:2)"
+    assert out["options"][1] == f"Approve & run on Pegasus (maxwell · {PLAN})"
 
 
 def test_option_label_from_the_settings_file(source_run, capsys, monkeypatch, tmp_path):
@@ -53,7 +52,7 @@ def test_option_label_from_the_settings_file(source_run, capsys, monkeypatch, tm
     monkeypatch.setattr(envfile, "default_path", lambda: f)
     at_gate4(source_run)
     assert ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)["options"][1] == \
-        f"Approve & run on Pegasus (lab-server · {DEFAULT_IMG})"
+        f"Approve & run on Pegasus (lab-server · {PLAN})"
     import os
     assert "CURATE_PEGASUS_HOST" not in os.environ  # read, never exported
 
@@ -73,24 +72,28 @@ def test_gate4_summary_local(source_run, capsys):
     wid, dropped = X.gate4_ids(s, source_run)  # the id Gate 4 would publish: the FaaSr and Pegasus name
     assert wid.startswith("mapreduce-word-count-v") and dropped is None
     assert sec.index("**FaaSr (cloud)**") < sec.index("**Pegasus**") and f"deploys as `{wid}`" in sec
-    assert (f"**Pegasus** on this machine: `{wid}`, 11 jobs, image "
-            f"`{DEFAULT_IMG}` (the built-in default), runtime docker, 5 deliverables") in sec
+    assert f"**Pegasus** on this machine: `{wid}`, 11 jobs, runtime docker, 5 deliverables" in sec
+    assert "image `" not in sec
     assert "- input files you must provide: none" in sec
+    assert "- images: 1 image from python:3.13-slim; missing ones are built on this machine at launch" in sec
     # no file lists at the gate, for either target
     for listing in ("### Deploy would write", "### Pegasus run would write", "Files in the workflow draft", "- Writes:",
                     "workflow.yml", "functions/", "word_count_{rank5}"):
         assert listing not in md, listing
     full = (source_run / "review" / "gate4.md").read_text()  # the review file keeps them
     assert "### Pegasus run would write" in full and "workflow.yml" in full and "### Deploy would write" in full
+    assert ("- Images: 1 image from python:3.13-slim; missing ones are built on this machine at launch, into "
+            "`~/curate-images/` there") in full and "/images/` (one Dockerfile per image)" in full
 
 
-def test_gate4_summary_remote_and_setting_image(source_run, capsys, monkeypatch):
+def test_gate4_summary_remote_ignores_an_old_image_setting(source_run, capsys, monkeypatch):
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
     monkeypatch.setenv("CURATE_PEGASUS_IMAGE", "docker:///me/img:2")
     at_gate4(source_run)
     md = ok(S, ["show", "--session", str(source_run), "--gate", "4"], capsys)["markdown"]
     assert "**Pegasus** on `maxwell` (over ssh): " in md
-    assert "image `docker:///me/img:2` (CURATE_PEGASUS_IMAGE)" in md
+    assert "- images: 1 image from python:3.13-slim; missing ones are built on maxwell at launch" in md
+    assert "me/img:2" not in md
 
 
 def with_conditional_edge(run):
@@ -122,7 +125,7 @@ def test_gate4_says_why_it_cannot_run_and_drops_the_image_option(source_run, cap
     sec = where_section(out["markdown"])
     assert "**Pegasus** on this machine: **cannot run on Pegasus:**" in sec
     assert f"- {run_if_refusal(e)}" in sec
-    # not available: no "different image" option; Stop is a button again
+    # not available: the label says why
     reason = f"step {e['to_node']} runs only if {e['from_node']} returns True (curate:run_if)"
     assert out["options"] == ["Approve & deploy to FaaSr (cloud)", f"Approve & run on Pegasus (not available: {reason})",
                               "Approve, no deploy", "Stop here"]
@@ -228,15 +231,19 @@ def test_pegasus_field_cleared_on_rewind(source_run, capsys):
 
 def test_settings_file_loading_keeps_faasr_names_only_by_default(tmp_path):
     f = tmp_path / ".env"
-    f.write_text("FAASR_S3_BUCKET=bkt\nCURATE_PEGASUS_HOST=maxwell\nCURATE_PEGASUS_IMAGE=docker:///x:1\n")
+    f.write_text("FAASR_S3_BUCKET=bkt\nCURATE_PEGASUS_HOST=maxwell\nCURATE_PEGASUS_IMAGE=docker:///x:1\n")  # old line
     env = {}
     info = envfile.load(env, f)  # what deploy.py and monitor.py do: deploy names only, as before
     assert env == {"FAASR_S3_BUCKET": "bkt"} and set(info["sources"]) == {"FAASR_S3_BUCKET"}
     env = {}
     envfile.load(env, f, names=envfile.PEGASUS_NAMES)
-    assert env == {"CURATE_PEGASUS_HOST": "maxwell", "CURATE_PEGASUS_IMAGE": "docker:///x:1"}
+    assert env == {"CURATE_PEGASUS_HOST": "maxwell"}  # CURATE_PEGASUS_IMAGE is not read any more
     import pegasus_target
-    assert pegasus_target.settings({}) == {"host": None, "runtime": "docker", "image": "docker:///python:3.12-slim"}
+    assert pegasus_target.settings({}) == {"host": None, "runtime": "docker"}
+    assert envfile.retired_image_warning({}, f) == ("CURATE_PEGASUS_IMAGE is no longer used; the base image is chosen "
+                                                     f"at Gate 2 (set in {f}; remove it)")
+    assert envfile.retired_image_warning({"CURATE_PEGASUS_IMAGE": "x"}, f).endswith("(set in the environment; remove it)")
+    assert envfile.retired_image_warning({}, tmp_path / "none.env") is None
 
 
 # ── doctor --pegasus: the auto-mode rules ──
@@ -271,8 +278,10 @@ def test_start_at_deploy_offers_both_targets_and_runs_on_pegasus(source_run, cap
     monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
     code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
     assert code == 0, out
-    assert out["start_options"] == ["Yes, deploy to FaaSr (cloud)", f"Yes, run on Pegasus (maxwell · {DEFAULT_IMG})",
-                                    "Yes, run on Pegasus with a different image…", "Stop"]
+    assert out["summary"].endswith("If it runs on Pegasus: images: 1 image from python:3.13-slim; missing ones are "
+                                   "built on maxwell at launch.")
+    assert out["start_options"] == ["Yes, deploy to FaaSr (cloud)", f"Yes, run on Pegasus (maxwell · {PLAN})",
+                                    "Stop"]
     new = Path(out["run"])
     res = ok(S, ["confirm-start", "--session", str(new), "--deploy", "pegasus"], capsys)
     assert res["recorded"] == "deploy_choice" and res["deploy_choice"] == "pegasus"
@@ -294,7 +303,7 @@ def test_start_at_deploy_pegasus_refused_when_it_cannot_run(source_run, capsys):
     ok(S, ["approve", "--session", str(source_run), "--gate", "4", "--on-duplicate", "keep"], capsys)
     code, out = start(capsys, source_run, "deploy", "--from-run", state(source_run)["run_id"])
     assert code == 0, out
-    # as at Gate 4: no "different image" when it cannot run on Pegasus; the Pegasus option stays and says why
+    # as at Gate 4: the Pegasus option stays and says why
     assert len(out["start_options"]) == 3 and out["start_options"][0] == "Yes, deploy to FaaSr (cloud)"
     reason = f"step {e['to_node']} runs only if {e['from_node']} returns True (curate:run_if)"
     assert out["start_options"][1] == f"Yes, run on Pegasus (not available: {reason})"

@@ -125,10 +125,10 @@ def faasr_built(s: dict, run) -> dict:
         raise ExecutionError("cannot be built for FaaSr: " + " | ".join(e.problems), e.problems) from e
 
 
-def pegasus_built(s: dict, run, name: str, image: str | None) -> dict:
+def pegasus_built(s: dict, run, name: str) -> dict:
     import cwl_pegasus
     try:
-        return cwl_pegasus.build(load_workflow(source_dir(s, run), deploy=True), name, image)
+        return cwl_pegasus.build(load_workflow(source_dir(s, run), deploy=True), name)
     except cwl_pegasus.BuildError as e:
         raise ExecutionError("cannot run on Pegasus: " + " | ".join(e.problems), e.problems) from e
 

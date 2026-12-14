@@ -127,7 +127,7 @@ def test_running_then_success(launched, monkeypatch, capsys):
     md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
     assert f"**Pegasus run** `{s['pegasus']['name']}` on this machine: success — 11/11 jobs done, DAGMan exit 0" in md
     assert f"- Results in `{outdir}/`: `results/word_count_1.json`, `results/word_count_2.json`" in md
-    assert f"- Full Pegasus work folder: `{work}/`" in md and "- Image: `docker:///python:3.12-slim`" in md
+    assert f"- Full Pegasus work folder: `{work}/`" in md and "- Images: 1 from python:3.13-slim (1 built, 0 reused)" in md, md
     assert "Output correctness is not judged" in md
 
 

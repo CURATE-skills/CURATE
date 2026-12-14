@@ -1,16 +1,19 @@
 pegasus: 5.0.4
 name: corvallis-winter-weather-1124-2044
 metadata:
-  curate.transformations: '{"download_ghcn_daily": {"image": "file:///images/curate-weather.tar",
-    "resources": {"cpus": 1, "memory_mb": 2048}}, "compare_winter_variable": {"image":
-    "file:///images/curate-weather.tar", "resources": {"cpus": 1, "memory_mb": 2048}},
-    "plot_winter_comparison": {"image": "file:///images/curate-weather.tar", "resources":
-    {"cpus": 1, "memory_mb": 2048}}}'
+  curate.transformations: '{"download_ghcn_daily": {"resources": {"cpus": 1, "memory_mb":
+    2048}}, "compare_winter_variable": {"resources": {"cpus": 1, "memory_mb": 2048}},
+    "plot_winter_comparison": {"resources": {"cpus": 1, "memory_mb": 2048}}}'
   curate.replicas: '{"code__download_ghcn_daily__download_ghcn_daily.py": "functions/download_ghcn_daily.py",
     "code__compare_winter_variable__compare_winter_variable.py": "functions/compare_winter_variable.py",
     "code__plot_winter_comparison__plot_winter_comparison.py": "functions/plot_winter_comparison.py"}'
   curate.deliverables: '[{"file": "plot_winter_comparison__output1__winter_comparison.png",
     "deliver_as": "results/winter_comparison.png"}]'
+  curate.images: '{"template": "1", "base": "python:3.12-slim", "steps": {"compare_winter_variable":
+    "c146f6bac754", "download_ghcn_daily": "c4be80e56807", "plot_winter_comparison":
+    "1ac70949d07a"}, "images": {"1ac70949d07a": {"packages": ["matplotlib", "pandas"]},
+    "c146f6bac754": {"packages": ["pandas"]}, "c4be80e56807": {"packages": ["pandas",
+    "requests"]}}}'
 jobs:
 - type: job
   name: download_ghcn_daily

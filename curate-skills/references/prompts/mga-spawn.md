@@ -38,9 +38,11 @@ reused_failed` if not (report that at Gate 3; do not regenerate it).
 6. `scratch.py verify-writes --session <session> --node N` — any violation fails this attempt; the
    retry feedback must list the paths.
 7. `stubtest.py run --session <session> --node N` — this result decides.
-8. If `<session>/functions/N/N.py` exists: `scratch.py harvest --session <session> --node N`.
+8. If `<session>/functions/N/N.py` exists: `scratch.py harvest --session <session> --node N`. If it
+   returns `dependency_problems`, this attempt fails like a failed stub test: the retry feedback
+   quotes them (the deps.txt entries must be plain package names).
 9. Decide:
-   - step 6 clean and step 7 `ok` → `scratch.py record ... --status passed --attempts k`; next node.
+   - step 6 clean, step 7 `ok` and no `dependency_problems` in step 8 → `scratch.py record ... --status passed --attempts k`; next node.
    - step 7 failed, the report says `EXTERNAL_ONLY`, and step 7 has
      `network_error_suspected: true` → `record --status external_only --attempts k`
      (warn at Gate 3); next node.
