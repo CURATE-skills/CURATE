@@ -109,7 +109,38 @@ def test_foreground(env, status):
     doctor.check_foreground(r, env)
     assert one(r)[0] == status
     if status == "fail":
-        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir <path to curate-skills> --plugin-dir" in one(r)[1]
+        assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --plugin-dir" in one(r)[1]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="no bash")
+@pytest.mark.parametrize("add_dir", ["", f"--add-dir {PLUGIN} "], ids=["without --add-dir", "with --add-dir"])
+def test_the_alias_may_have_add_dir_or_not(tmp_path, add_dir):
+    """--add-dir is allowed but neither documented nor required: doctor is ok either way, and never names it."""
+    home, bindir = tmp_path / "home", tmp_path / "bin"
+    home.mkdir()
+    bindir.mkdir()
+    # stands in for Claude Code: runs the checks that depend on how it was started, in the alias's environment
+    (bindir / "claude").write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, {str(PLUGIN / "scripts")!r})
+import doctor
+r, home = doctor.Report(), Path(os.environ["HOME"])
+doctor.check_foreground(r, {{**os.environ, "CLAUDECODE": "1"}})
+doctor.check_loaded_once(r, sys.argv[sys.argv.index("--plugin-dir") + 1], home / ".claude", home)
+print("ROWS " + json.dumps({{"args": sys.argv[1:], "rows": r.rows}}))
+""")
+    (bindir / "claude").chmod(0o755)
+    alias = f"alias curate='{doctor.FOREGROUND_VAR}=1 claude {add_dir}--plugin-dir {PLUGIN}'\n"
+    for rc in (".bashrc", ".zshrc"):
+        (home / rc).write_text(alias)
+    out = subprocess.run(["bash", "--rcfile", str(home / ".bashrc"), "-i", "-c", "curate"], capture_output=True,
+                         text=True, timeout=30, env={"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(home)}).stdout
+    (line,) = [x for x in out.splitlines() if x.startswith("ROWS ")]
+    got = json.loads(line[5:])
+    assert ("--add-dir" in got["args"]) is bool(add_dir)
+    assert [(x["check"], x["status"]) for x in got["rows"]] == [(doctor.FOREGROUND_VAR, "ok"), ("loaded once", "ok")]
+    assert "add-dir" not in json.dumps(got["rows"])
 
 
 @pytest.fixture

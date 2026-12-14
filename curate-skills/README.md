@@ -48,19 +48,15 @@ git clone https://github.com/CURATE-skills/CURATE.git
 ```
 
 The plugin is the `curate-skills/` folder inside the clone. Add an alias to `~/.zshrc` (or
-`~/.bashrc`), with the **absolute** path to that folder (twice), then open a new terminal:
+`~/.bashrc`), with the **absolute** path to that folder, then open a new terminal:
 
 ```bash
-alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir /absolute/path/to/CURATE/curate-skills --plugin-dir /absolute/path/to/CURATE/curate-skills'
+alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --plugin-dir /absolute/path/to/CURATE/curate-skills'
 ```
 
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` is required: generation spawns one subagent per function
 and must wait for each; with background tasks on, the session stalls after every function. The
 variable also turns off background Bash commands and Ctrl+B for that session.
-
-`--add-dir` gives Claude access to the plugin folder, so it can read the stage guides there without
-asking each time. Keep it before `--plugin-dir`: it takes a list of folders, so text typed right
-after it would be read as one.
 
 Start Claude Code with `curate` in the folder where you want the run's files, then check the
 setup:
@@ -383,7 +379,7 @@ host over ssh, and the host builds the images, as your user there. Set it up in 
    [Settings](#2-settings)). Start Claude Code with the alias from [Install](#install):
 
    ```bash
-   alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --add-dir /absolute/path/to/CURATE/curate-skills --plugin-dir /absolute/path/to/CURATE/curate-skills'
+   alias curate='CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude --plugin-dir /absolute/path/to/CURATE/curate-skills'
    ```
 
 4. **Check**, in a `curate` session in the project's folder: `/curate-skills:curate-doctor --pegasus`.
