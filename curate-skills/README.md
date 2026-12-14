@@ -250,14 +250,38 @@ On the Pegasus machine: Pegasus 5.1+ (the generated `workflow.yml` needs `pegasu
 later; check with `pegasus-version`), HTCondor, Docker (usable by your user: `docker info`
 works without sudo), a writable home folder (step images go in `~/curate-images/`), and a
 `python3` that can import `Pegasus.api` and `yaml` with `PYTHONPATH=$(pegasus-config --python)`.
-For another host: ssh login that doesn't ask for a password (`ssh <host> true` works). Only the
-Docker runtime is supported; Apptainer/Singularity is not.
+For another host: ssh login that doesn't ask for anything while CURATE runs (`ssh <host> true`
+just works; if yours asks for a password or Duo, see the ssh setup below). Only the Docker runtime
+is supported; Apptainer/Singularity is not.
 
 **Running from a laptop.** Set `CURATE_PEGASUS_HOST` to the Pegasus host (e.g. `maxwell`). The
 laptop needs no Docker and no Pegasus: it builds the workflow folder and one Dockerfile per image
 at prepare, copies the run over ssh, and the host builds the images at launch, as your user there,
 into your own `~/curate-images/`. Images are not shared between users: another user's first run
 builds its own.
+
+**ssh setup for a host that asks for a password or Duo.** Let ssh keep one connection open and
+share it, in the laptop's `~/.ssh/config`. This example is for Oregon State users (replace `<user>`);
+for another site, use your own host names. Off campus, `maxwell` is reached through the jump host
+`osu-access`; leave out `ProxyJump` if your host needs none.
+
+```
+Host osu-access
+    HostName access.engr.oregonstate.edu
+    User <user>
+Host maxwell
+    HostName maxwell.eecs.oregonstate.edu
+    User <user>
+    ProxyJump osu-access
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%r@%h:%p
+    ControlPersist 3h
+```
+
+Once per session, before starting CURATE, run `ssh maxwell true` in a terminal and log in (password
++ Duo). The connection stays open until it has been unused for 3 hours, and CURATE's ssh and scp
+commands reuse it. They never ask for a password (`BatchMode`): without an open connection they fail at once.
+If that happens, run `ssh maxwell true` again and repeat the step.
 
 ### 2. Settings
 In `~/.config/curate/.env` (see `.env.template`; none are secrets):
