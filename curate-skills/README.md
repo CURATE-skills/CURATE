@@ -390,8 +390,8 @@ In the folder you started in (the project):
     `state.json`, the target's `bundle/` (built from the version once the target is chosen),
     `manifest.json` (the version's hash, the CURATE version, the target, the bundle's hash),
     `deploy/` (FaaSr's deploy copy), `deploy-log.jsonl` (every path a deploy step wrote, here, on
-    GitHub, in S3 or on a Pegasus host), `logs/`, `monitor-report.md`, Pegasus's `work/` and
-    `result/`, and **`outputs/`, the run's results folder**: Pegasus copies the delivered files
+    GitHub, in S3 or on a Pegasus host), `logs/`, `monitor-report.md`, Pegasus's `work/`
+    (with an ssh host it is on that host), and **`outputs/`, the run's results folder**: Pegasus copies the delivered files
     there when the workflow finishes; for FaaSr, `monitor.py download-outputs --run <run>` copies
     the same files from S3 to the same paths (a later download fills in what was missing and never
     overwrites). Either way `outputs/manifest.json` records the run, target and result, and each

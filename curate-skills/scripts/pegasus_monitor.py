@@ -5,8 +5,8 @@ state.pegasus.run_dir names its Pegasus run folder, so this works after a logout
 Each call polls for about a minute with the backend's read-only `status` (DAGMan's exit line and
 jobstate.log), here or over ssh, saves its progress in state.monitor and returns, like the FaaSr
 monitor. When DAGMan has finished it runs the backend's `collect` (copies the declared outputs to
-<work>/deliver/ and writes <work>/run-report.json, on the Pegasus host) and, for an ssh host,
-fetches both into <run>/pegasus/result/. Then:
+<work>/deliver/ and writes <work>/run-report.json, on the Pegasus host), fetches both from an ssh
+host into a temporary folder in the run, and fills the run's outputs/ from them. Then:
 
   success  DAGMan exit 0 and every declared output delivered -> stage finalize
   failure  a job failed, DAGMan exited non-zero, or an output is missing -> stage stopped
@@ -17,6 +17,7 @@ It never submits, removes or changes the workflow. Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -110,12 +111,42 @@ def local_dir(run: Path, s: dict) -> Path:
     return Path(run) / "pegasus"
 
 
-def _fetch(run: Path, w: dict, s: dict, report: dict) -> Path:
-    """An ssh host's run-report.json and deliver/ -> <local>/result/ (this run's own folder).
-    deliver/ exists there only if `report` (collect's) lists delivered files. A failed copy raises
-    before anything is recorded: the run stays at monitor, and polling again retries it."""
-    dest = local_dir(run, s) / "result"
-    dest.mkdir(parents=True, exist_ok=True)
+def _alive(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, ValueError, OverflowError):
+        return False
+    except OSError:
+        pass  # it exists, but is not ours
+    return True
+
+
+@contextlib.contextmanager
+def _collected(run: Path, w: dict, s: dict, report: dict):
+    """The folder that holds the collected deliver/ and run-report.json while outputs/ is filled from
+    it: the work folder here; for an ssh host, a temporary <local>/.fetch-<pid>/, deleted afterwards
+    (also after an error). One left by a monitor that was killed is deleted by the next fetch."""
+    if not w["host"]:
+        yield Path(w["work"])
+        return
+    local = local_dir(run, s)
+    for old in local.glob(".fetch-*"):
+        pid = old.name.removeprefix(".fetch-")
+        if pid == str(os.getpid()) or not _alive(pid):
+            shutil.rmtree(old, ignore_errors=True)
+    tmp = local / f".fetch-{os.getpid()}"
+    tmp.mkdir(parents=True)
+    try:
+        _fetch(tmp, w, report)
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _fetch(dest: Path, w: dict, report: dict) -> None:
+    """An ssh host's run-report.json and deliver/ -> dest/. deliver/ exists there only if `report`
+    (collect's) lists delivered files. A failed copy raises before anything is recorded: the run
+    stays at monitor, and polling again retries it."""
     for src in (f"{w['work']}/run-report.json", *([f"{w['work']}/deliver"] if report.get("delivered") else [])):
         code, _, err = RUN(["scp", "-r", "-q", *hostcmd.SSH_OPTS, f"{w['host']}:{src}", str(dest) + "/"], timeout=600)
         if code != 0:
@@ -123,7 +154,6 @@ def _fetch(run: Path, w: dict, s: dict, report: dict) -> Path:
                      else "run the monitor again to retry")
             raise InputError(f"the workflow finished, but its results could not be fetched: scp from {w['host']}:{src} "
                              f"failed ({hostcmd.tail(err, 2)}). They are still on {w['host']}; {retry}")
-    return dest
 
 
 # ── lines and summaries ──────────────────────────────────────────────────────
@@ -316,13 +346,6 @@ def poll(run: str, chunk=None, report_only=False, minutes=None, interval=None, c
         result = st["state"]  # report only: never collect
     else:
         report = _backend(w, "collect")
-        if w["host"]:
-            dest = _fetch(run_p, w, s, report)
-            deliver = str(dest / "deliver")
-            report_file = str(dest / "run-report.json")
-        else:
-            deliver = f"{w['work']}/deliver"
-            report_file = f"{w['work']}/run-report.json"
         ok = st["state"] == "success" and report.get("status") == "success" and not report.get("missing")
         result = "success" if ok else "failure"
     why = ([f"step {', '.join(_failed_steps(st['jobs']))} failed"] if _failed_steps(st["jobs"]) else []) \
@@ -330,7 +353,11 @@ def poll(run: str, chunk=None, report_only=False, minutes=None, interval=None, c
         + ([f"missing outputs: {', '.join((report or {}).get('missing') or [])}"] if (report or {}).get("missing") else [])
     out_dir, out_skipped = None, []
     if report is not None:  # the run's one outputs/; a re-check fills it in
-        out_dir, out_skipped = output_folder(run_p, s, deliver, report_file, result, "; ".join(why))
+        with _collected(run_p, w, s, report) as src:
+            out_dir, out_skipped = output_folder(run_p, s, str(src / "deliver"), str(src / "run-report.json"), result,
+                                                 "; ".join(why))
+        if not w["host"]:  # an ssh host's copies here are gone; its own are in state.pegasus.work_dir there
+            deliver = f"{w['work']}/deliver"
     if out_skipped:
         lines.append(f"! {len(out_skipped)} file(s) not copied into {out_dir}: "
                      + "; ".join(f"{x['path']}: {x['reason']}" for x in out_skipped))
@@ -371,8 +398,8 @@ def poll(run: str, chunk=None, report_only=False, minutes=None, interval=None, c
             "result": result, "finished": result in ("success", "failure"), "success": result == "success",
             "accepted": None, "failed": _failed_steps(st["jobs"]), "jobs": st["jobs"], "dagman_exit": st["dagman_exit"],
             "summary": summary, "shown": shown, "report": str(details),
-            **({"deliver_dir": deliver, "run_report": report_file, "delivered": report.get("delivered"),
-                "missing": report.get("missing"), "output_dir": out_dir,
+            **({"deliver_dir": deliver, "run_report": f"{w['work']}/run-report.json"} if deliver else {}),
+            **({"delivered": report.get("delivered"), "missing": report.get("missing"), "output_dir": out_dir,
                 **({"output_skipped": out_skipped} if out_skipped else {})} if report else {}),
             "ts": _now()}
         if result == "pending":

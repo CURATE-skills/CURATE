@@ -50,8 +50,8 @@ and `result` values (no unconfirmed match). It reads, here or over ssh, the Pega
 `state.pegasus.run_dir` records (so it works after a logout or reboot): DAGMan's exit status and
 each job's state. It never submits, removes or changes the workflow. When DAGMan has finished, it
 copies the declared outputs into the run's Pegasus work folder (`deliver/`, plus `run-report.json`)
-and, for an ssh host, fetches both into the run's `result/`; then into the run's one `outputs/`, its
-results folder (with `FAILED.txt` when the run failed: partial outputs, and a `manifest.json`), which
+and from there (for an ssh host, through a temporary `.fetch-<pid>/` in the run, deleted afterwards) into
+the run's one `outputs/`, its results folder (with `FAILED.txt` when the run failed: partial outputs, and a `manifest.json`), which
 the last line names. A re-check that collects again fills the same `outputs/` in, as FaaSr's
 `download-outputs` does (below); a line starting `!` names any hand-edited file it left alone. Success needs DAGMan exit 0 and
 every declared output delivered. A `timeout` means DAGMan is still running the workflow; the

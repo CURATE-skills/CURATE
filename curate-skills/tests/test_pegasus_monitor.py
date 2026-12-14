@@ -2,6 +2,7 @@
 changes, Gate 5 and the catalog check; locally and over ssh, with a scripted fake host; and once
 with the real backend on a synthetic finished run folder. No Pegasus, HTCondor or ssh."""
 import json
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -206,7 +207,6 @@ def test_remote_status_collect_and_fetch(peg_run, monkeypatch, tmp_path):  # noq
     host = Host([ALL], collect=report())
     out = poll(peg_run, host, monkeypatch)
     s = state(peg_run)
-    res = Path(s["execution"]["dir"]) / "result"  # the run's folder holds its results
     outdir = Path(s["execution"]["dir"]) / "outputs"
     assert out["result"] == "success" and out["lines"][-1].endswith(f"results in {outdir})")
     assert (outdir / "results" / "word_count_1.json").is_file() and (outdir / "run-report.json").is_file()
@@ -215,9 +215,14 @@ def test_remote_status_collect_and_fetch(peg_run, monkeypatch, tmp_path):  # noq
     assert f"{rec['remote_dir']}/curate_ir/backends/pegasus_backend.py status {rec['remote_dir']}/bundle/workflow.yml" in ssh[0][-1]
     scp = [c for c in host.calls if c[0] == "scp"]
     assert [c[-2] for c in scp] == [f"maxwell:{rec['work_dir']}/run-report.json", f"maxwell:{rec['work_dir']}/deliver"]
-    assert (res / "run-report.json").is_file() and (res / "deliver" / "results" / "word_count_1.json").is_file()
-    mon = state(peg_run)["monitor"]
-    assert mon["deliver_dir"] == str(res / "deliver") and mon["run_report"] == str(res / "run-report.json")
+    # one copy here: they were fetched into a temporary folder in the run, deleted once outputs/ was written
+    run_dir = Path(s["execution"]["dir"])
+    assert {Path(c[-1]) for c in scp} == {run_dir / f".fetch-{os.getpid()}"}
+    assert not (run_dir / "result").exists() and not list(run_dir.glob(".fetch-*"))
+    mon = s["monitor"]
+    assert "deliver_dir" not in mon and "run_report" not in mon  # nothing points at a deleted folder
+    assert ".fetch-" not in json.dumps(s) + json.dumps(out) + Path(out["details"]).read_text()
+    assert mon["output_dir"] == str(outdir) and mon["delivered"] == report()["delivered"]
 
 
 @pytest.fixture
@@ -259,7 +264,7 @@ def test_a_failed_fetch_is_reported_and_not_a_success(remote, monkeypatch, capsy
     s = state(remote)
     assert s["stage"] == "monitor" and s.get("monitor") == before.get("monitor") and s["history"] == before["history"]
     outdir = Path(s["execution"]["dir"]) / "outputs"
-    assert not outdir.exists()
+    assert not outdir.exists() and not list(outdir.parent.glob(".fetch-*"))
     # polling again retries the copy
     out = poll(remote, host, monkeypatch)
     assert out["result"] == "success" and state(remote)["stage"] == "finalize"
@@ -293,6 +298,45 @@ def test_a_failed_run_that_delivered_nothing_is_a_failure_not_a_fetch_error(remo
     assert out["result"] == "failure" and state(remote)["stage"] == "stopped"
     assert [c[-2].rsplit("/", 1)[1] for c in host.calls if c[0] == "scp"] == ["run-report.json"]
     assert (Path(state(remote)["execution"]["dir"]) / "outputs" / "FAILED.txt").is_file()
+
+
+def test_a_remote_recheck_fills_outputs_in_without_overwriting(remote, monkeypatch, tmp_path):
+    """Failed first, then re-checked: an edited file stays and is reported, a deleted one comes back, and
+    a result/ folder from before stays as it was."""
+    run_dir = Path(state(remote)["execution"]["dir"])
+    (run_dir / "result" / "deliver").mkdir(parents=True)
+    (run_dir / "result" / "deliver" / "old.json").write_text("old")
+    some = [f"results/word_count_{i}.json" for i in (1, 2, 3)]
+    bad = st("failure", done=["generate_text"], failed=["reduce__4"], exit_=1)
+    out = poll(remote, Host([bad], collect=report("failure (DAGMan status 1)", delivered=some, missing=["word_count_4.json"])),
+               monkeypatch)
+    outputs = run_dir / "outputs"
+    assert out["result"] == "failure" and (outputs / "FAILED.txt").is_file()
+    (outputs / "results" / "word_count_1.json").write_text("edited by hand")
+    (outputs / "results" / "word_count_2.json").unlink()
+    runstate.update(remote, lambda s: s.update(stage="monitor"))  # what /curate-monitor's begin does
+    out = poll(remote, Host([ALL], collect=report()), monkeypatch)
+    assert out["result"] == "success" and out["rechecked"] == "failure"
+    assert (outputs / "results" / "word_count_1.json").read_text() == "edited by hand"
+    assert all((outputs / "results" / f"word_count_{i}.json").read_text() == "x" for i in (2, 3, 4, 5))
+    skipped = state(remote)["monitor"]["output_skipped"]
+    assert [x["path"] for x in skipped] == ["results/word_count_1.json"]
+    assert any(l.startswith("! 1 file(s) not copied") and "word_count_1.json" in l for l in out["lines"])
+    status = {f["path"]: f["status"] for f in json.loads((outputs / "manifest.json").read_text())["files"]}
+    assert status == {"results/word_count_2.json": "added", "results/word_count_3.json": "kept",
+                      "results/word_count_4.json": "added", "results/word_count_5.json": "added"}
+    assert not (outputs / "FAILED.txt").exists() and not list(run_dir.glob(".fetch-*"))
+    assert [p.name for p in (run_dir / "result").rglob("*") if p.is_file()] == ["old.json"]
+
+
+def test_a_fetch_folder_left_by_a_killed_monitor_is_removed(remote, monkeypatch):
+    run_dir = Path(state(remote)["execution"]["dir"])
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (run_dir / f".fetch-{gone.pid}" / "deliver").mkdir(parents=True)
+    (run_dir / f".fetch-{os.getppid()}").mkdir()  # another monitor's, still running
+    assert poll(remote, Host([ALL], collect=report()), monkeypatch)["result"] == "success"
+    assert [p.name for p in run_dir.glob(".fetch-*")] == [f".fetch-{os.getppid()}"]
 
 
 # ── monitor.py dispatch ──
