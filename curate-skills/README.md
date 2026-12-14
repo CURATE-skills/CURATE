@@ -283,9 +283,9 @@ two rules (`pegasus_deploy.py`, `monitor.py`), or in Claude Code:
 ### 3. How the images work
 - **The base image is part of the workflow.** Gate 2 shows it with the other assumptions
   (default `python:3.13-slim`; a base named in your sketch is used instead). Ask for another one
-  there; changing it later means a new version. It is written into the version's `workflow.yml`
-  (`DockerRequirement`); versions made before this keep what they recorded (usually
-  `python:3.12-slim`, the old default).
+  there (if the name is refused, the base stays as it was); changing it later means a new version.
+  It is written into the version's `workflow.yml` (`DockerRequirement`); versions made before this
+  keep what they recorded (usually `python:3.12-slim`, the old default).
 - **Only public registry images** with a fixed tag (e.g. `python:3.12-slim`,
   `ghcr.io/org/img:1.0`): no private registries, no tar files or local paths. The base's pip must be
   allowed to install packages (not an "externally managed" system Python). If the host can't

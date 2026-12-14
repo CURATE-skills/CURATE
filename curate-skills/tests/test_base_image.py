@@ -69,6 +69,58 @@ def test_obviously_invalid_names_are_refused_at_merge(make_run, capsys, seeded_c
     assert B.check_base(bad)[0] is None
 
 
+# ── a change request at Gate 2 ──
+
+def change_base(run, capsys, base=None, structural="false", text="use Not A Name! as the base image"):
+    """A Gate 2 change request, up to and including merge-resolved with `base` (None: field left out)."""
+    import test_spec as T
+    ok(S, ["directive", "--session", str(run), "--gate", "2", "--text", text, "--structural", structural], capsys)
+    if structural == "true":
+        sk = {k: v for k, v in T.RESOLVED.items() if k in ("name", "description", "entry", "edges")}
+        sk["nodes"] = [{"name": n["name"], "description": n["name"], "rank": n.get("rank", 1)} for n in T.RESOLVED["nodes"]]
+        ok(S, ["skeleton", "--session", str(run), "--json", T.write(run, "skeleton.json", sk)], capsys)
+        ok(S, ["approve", "--session", str(run), "--gate", "1"], capsys)
+    cands = [{"node": n["name"], "decision": "new"} for n in T.RESOLVED["nodes"]]
+    ok(S, ["apply-candidates", "--session", str(run), "--json", T.write(run, "candidates.json", cands)], capsys)
+    return merge(run, capsys, base)
+
+
+def merge(run, capsys, base=None):
+    import test_spec as T
+    doc = {k: v for k, v in T.RESOLVED.items() if k != "base_image"}
+    if base:
+        doc["base_image"] = base
+    return call(S, ["merge-resolved", "--session", str(run), "--json", T.write(run, "resolved.json", doc)], capsys)
+
+
+def base_line(run, capsys) -> str:
+    (line,) = [l for l in gate2(run, capsys).splitlines() if l.startswith("**Base image:**")]
+    return line
+
+
+@pytest.mark.parametrize("structural", ["false", "true"])
+@pytest.mark.parametrize("had", ["python:3.99-nonexistent", None])
+def test_a_refused_base_keeps_the_one_the_spec_had(make_run, capsys, seeded_catalog, monkeypatch, had, structural):
+    run, (code, out) = resolved(make_run, capsys, seeded_catalog, monkeypatch, **({"base_image": had} if had else {}))
+    assert code == 0, out
+    kept, before = had or B.DEFAULT_BASE, base_line(run, capsys)
+    code, out = change_base(run, capsys, "Not A Name!", structural)
+    assert code == 2 and out["error"] == (f"base image 'Not A Name!' contains spaces; give a registry image name such as "
+                                          f"python:3.13-slim. Leave base_image out to keep the previous one ({kept}).")
+    code, out = merge(run, capsys)  # the field removed, as the stage says
+    assert code == 0, out
+    assert json.loads((run / "state.json").read_text())["spec"]["base_image"] == kept
+    assert base_line(run, capsys) == before and ("(default)" in before) == (had is None)
+
+
+def test_a_base_can_be_changed_again_and_put_back_to_the_default(make_run, capsys, seeded_catalog, monkeypatch):
+    run, _ = resolved(make_run, capsys, seeded_catalog, monkeypatch, base_image="python:3.99-nonexistent")
+    for name in ("python:3.12-slim", B.DEFAULT_BASE):
+        code, out = change_base(run, capsys, name, text=f"use {name}")
+        assert code == 0, out
+        assert json.loads((run / "state.json").read_text())["spec"]["base_image"] == name
+
+
 def test_check_base_accepts_registry_names():
     for name in ("python:3.13-slim", "rocker/r-ver:4.4", "ghcr.io/org/img:2024.1", "localhost:5000/x/y:1",
                  "python@sha256:" + "a" * 64):

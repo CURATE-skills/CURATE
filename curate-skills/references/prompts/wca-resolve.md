@@ -77,7 +77,10 @@ Base image (`base_image`; the user sees it first among the assumptions at Gate 2
 function runs on, with only its own pip packages installed on top. If the request, a standing
 change request or a context file names one (e.g. "use python:3.12-slim", "run on
 rocker/r-ver"), write exactly that registry name, without `docker://`. Otherwise leave the field
-out: the default (python:3.13-slim) is used and shown as the default. Only public registry images
+out: the base this workflow already had (`base_image` in the current skeleton) is kept, or the
+default (python:3.13-slim) is used if it had none. To go back to the default when the user asks for
+it, write `python:3.13-slim`. If a base is refused, keep the previous one: leave the field out, and
+never write the default or another image in its place. Only public registry images
 with Python 3 and pip are supported; never write a file path, a `file://` address or a name with
 spaces. It is not an assumption line: do not repeat it in `assumptions`.
 

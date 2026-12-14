@@ -13,9 +13,10 @@ at `gate2`, skip to step 4.
    `<session>/work/resolved.json` as `wca-resolve.md` says.
 3. `spec.py merge-resolved --session <session> --json <session>/work/resolved.json`. If any problem has
    severity `error`, fix `resolved.json` once and re-run; if errors remain, show them at Gate 2.
-   If it refuses the `base_image`, never put another image in its place: remove the field (the
-   default is used), re-run, and before the Gate 2 content tell the user in one line that the base
-   they named was refused and why (the returned error, verbatim).
+   If it refuses the `base_image`, keep the previous one; never put another image (or the default)
+   in its place: remove the field (the base the workflow had is kept; the default only if it had
+   none), re-run, and before the Gate 2 content tell the user in one line that the base they named
+   was refused and why (the returned error, verbatim).
 4. **Gate 2**: `spec.py show --session <session> --gate 2`, print its `markdown` verbatim as a message — never re-formatted (the user does not see tool results) — then its `review_line` (`Full review: <path>`) on its own line. **Print the content first, then ask; never ask before printing it**
    with AskUserQuestion — the returned `question`, `header` and `options`, no previews — every time, also after a change request or a
    question from the user (`<plugin>/references/gates.md`, "Asking at a gate").

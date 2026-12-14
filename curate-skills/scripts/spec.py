@@ -582,7 +582,7 @@ def _iospec(node: str, item) -> IOSpec:
                          "(kind is file or folder; read is own or all)") from None
 
 
-def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
+def parse_workflow_spec(data: dict, skeleton: bool = False, previous_base: str | None = None) -> WorkflowSpec:
     if not isinstance(data, dict):
         raise InputError("expected a JSON object")
     nodes = []
@@ -628,7 +628,9 @@ def parse_workflow_spec(data: dict, skeleton: bool = False) -> WorkflowSpec:
     if data.get("base_image") not in (None, ""):
         base_image, why = BASE.check_base(data["base_image"])
         if why:
-            raise InputError(f"{why}. Leave base_image out to use the default ({BASE.DEFAULT_BASE}).")
+            raise InputError(f"{why}. Leave base_image out to "
+                             + (f"keep the previous one ({previous_base})." if previous_base
+                                else f"use the default ({BASE.DEFAULT_BASE})."))
     return WorkflowSpec(
         name=data.get("name", "workflow"), description=data.get("description", ""),
         nodes=nodes, edges=edges, data_flow=data_flow, assumptions=results,
@@ -1045,7 +1047,7 @@ def cmd_merge_resolved(args) -> dict:
                          'every interpretation the design relies on that the sketch did not state ([] if '
                          'there are none)')
     try:
-        resolved = parse_workflow_spec(raw)
+        resolved = parse_workflow_spec(raw, previous_base=enriched.base_image)
     except ValidationError as e:
         raise InputError(f"resolved.json is not a valid WorkflowSpec:\n{e}") from e
     names = {n.name for n in resolved.nodes}
@@ -1057,8 +1059,8 @@ def cmd_merge_resolved(args) -> dict:
     spec = prune_transitive_edges(ensure_reachable(merge_resolved(resolved, enriched.nodes), log), log)
     if not _iso_date(spec.resolved_on):  # the reference date the ranges were read against
         spec = spec.model_copy(update={"resolved_on": _dt.date.today().isoformat()})
-    if not spec.base_image:  # the sketch named none: the default, written out (emit always writes it)
-        spec = spec.model_copy(update={"base_image": BASE.DEFAULT_BASE})
+    if not spec.base_image:  # none named (or it was refused): the one this run had, else the default, written out
+        spec = spec.model_copy(update={"base_image": enriched.base_image or BASE.DEFAULT_BASE})
     s["spec"] = dump(spec)
     s["spec_basis"] = spec_hash(s["enriched_spec"])
     s["repairs"] = (s.get("repairs") or []) + log
@@ -1286,6 +1288,8 @@ def cmd_approve(args) -> dict:
         if existing and spec_of(existing).nodes and not s.get("spec_is_seed") \
                 and any(n.code for n in spec_of(existing).nodes):
             s["prior_spec"] = existing
+        if existing and existing.get("base_image") and not spec.get("base_image"):
+            spec = {**spec, "base_image": existing["base_image"]}  # a new skeleton keeps the base chosen at Gate 2
         s["spec"] = spec
         s["skeleton_draft"] = None
         s["spec_is_seed"] = None
