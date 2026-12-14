@@ -285,9 +285,54 @@ def test_a_failed_fetch_is_reported_and_not_a_success(remote, monkeypatch, capsy
 def test_a_failed_fetch_says_to_log_in_when_the_connection_is_the_problem(remote, monkeypatch, err, login):
     with pytest.raises(PM.InputError) as e:
         poll(remote, ScpFails([ALL], collect=report(), err=err), monkeypatch)
-    end = "; log in once with: ssh maxwell true, then run the monitor again" if login else "; run the monitor again to retry"
-    assert str(e.value).endswith("They are still on maxwell" + end)
+    assert ("; log in once with: ssh maxwell true). They are still on maxwell" in str(e.value)) is login
+    assert str(e.value).endswith("They are still on maxwell; run the monitor again to retry")
     assert state(remote)["stage"] == "monitor"
+
+
+NO_LOGIN = "me@maxwell: Permission denied (publickey,keyboard-interactive).\n"
+
+
+@pytest.mark.parametrize("step,match", [
+    ("preflight", "pegasus-version"), ("copy", "cd && pwd"), ("copy", "scp"), ("launch", " image "),
+    ("launch", " submit "), ("status", " status "), ("collect", " collect "), ("fetch", "scp")],
+    ids=["preflight", "copy (ssh)", "copy (scp)", "image", "launch", "status", "collect", "fetch"])
+def test_every_step_says_to_log_in_when_ssh_cannot(peg_run, monkeypatch, tmp_path, step, match):  # noqa: F811
+    """The one hint is added where every step's ssh and scp commands run (hostcmd.on, hostcmd.scp)."""
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    fake, lost = Fake(tmp_path), []
+
+    def losing(inner):
+        def runner(cmd, timeout=600):
+            if cmd[0] in ("ssh", "scp") and (cmd[0] == match or match in cmd[-1]):
+                lost.append(cmd)
+                return 255, "", NO_LOGIN
+            return inner(cmd, timeout)
+        return runner
+    monkeypatch.setattr(PD, "RUN", fake)
+    if step == "preflight":
+        monkeypatch.setattr(PD, "RUN", losing(fake))
+        said = "\n".join(PD.preflight(str(peg_run))["problems"])
+    elif step in ("copy", "launch"):
+        run_steps(peg_run, *(["prepare"] if step == "copy" else ["prepare", "copy"]))
+        monkeypatch.setattr(PD, "RUN", losing(fake))
+        out = PD.step(str(peg_run), step, confirmed=True)
+        assert out["ok"] is False and state(peg_run)["stage"] == "deploy"
+        said = out["error"]
+    else:
+        run_steps(peg_run, "prepare", "copy", "launch")
+        with pytest.raises(PM.InputError) as e:
+            poll(peg_run, losing(Host([ALL], collect=report())), monkeypatch)
+        said = str(e.value)
+        assert state(peg_run)["stage"] == "monitor"
+    assert len(lost) == 1 and said.count("; log in once with: ssh maxwell true") == 1 and "Permission denied" in said
+
+
+def test_a_remote_commands_own_error_is_not_a_login_problem():
+    refused = "Failed to connect to schedd: Connection refused"
+    assert hostcmd.on("maxwell", "condor_q", runner=lambda c, timeout: (1, "", refused)) == (1, "", refused)
+    assert hostcmd.on(None, "condor_q", runner=lambda c, timeout: (255, "", refused)) == (255, "", refused)
+    assert hostcmd.on("maxwell", "x", runner=lambda c, timeout: (255, "", refused))[2].endswith("ssh maxwell true")
 
 
 def test_a_failed_run_that_delivered_nothing_is_a_failure_not_a_fetch_error(remote, monkeypatch):

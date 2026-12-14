@@ -148,12 +148,11 @@ def _fetch(dest: Path, w: dict, report: dict) -> None:
     (collect's) lists delivered files. A failed copy raises before anything is recorded: the run
     stays at monitor, and polling again retries it."""
     for src in (f"{w['work']}/run-report.json", *([f"{w['work']}/deliver"] if report.get("delivered") else [])):
-        code, _, err = RUN(["scp", "-r", "-q", *hostcmd.SSH_OPTS, f"{w['host']}:{src}", str(dest) + "/"], timeout=600)
+        code, _, err = hostcmd.scp(w["host"], [f"{w['host']}:{src}"], f"{dest}/", runner=RUN)
         if code != 0:
-            retry = (f"log in once with: ssh {w['host']} true, then run the monitor again" if hostcmd.no_login(err)
-                     else "run the monitor again to retry")
             raise InputError(f"the workflow finished, but its results could not be fetched: scp from {w['host']}:{src} "
-                             f"failed ({hostcmd.tail(err, 2)}). They are still on {w['host']}; {retry}")
+                             f"failed ({hostcmd.tail(err, 2)}). They are still on {w['host']}; run the monitor "
+                             "again to retry")
 
 
 # ── lines and summaries ──────────────────────────────────────────────────────

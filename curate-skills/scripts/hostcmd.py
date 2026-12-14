@@ -53,10 +53,18 @@ def run(cmd, timeout=600):
 
 
 def on(host, command: str, runner=run, timeout=600):
-    """A shell command here (host None), or on `host` over ssh."""
+    """A shell command here (host None), or on `host` over ssh. When ssh itself could not log in (its
+    exit 255; any other code is the command's), the error text ends with what to do (with_hint)."""
     if host is None:
         return runner(["sh", "-c", command], timeout=timeout)
-    return runner(["ssh", *SSH_OPTS, host, command], timeout=timeout)
+    code, out, err = runner(["ssh", *SSH_OPTS, host, command], timeout=timeout)
+    return code, out, with_hint(host, err) if code == 255 else err
+
+
+def scp(host, sources, dest, runner=run, timeout=600):
+    """Copy folders or files to or from `host` (one side written <host>:<path>), with on()'s hint."""
+    code, out, err = runner(["scp", "-r", "-q", *SSH_OPTS, *map(str, sources), str(dest)], timeout=timeout)
+    return code, out, with_hint(host, err) if code != 0 else err
 
 
 # ssh's own errors when there is no usable connection or login. "Permission denied (publickey,...)" is
@@ -68,6 +76,15 @@ NO_LOGIN = re.compile(r"permission denied \(|host key verification failed|connec
 def no_login(err) -> bool:
     """ssh/scp failed because it could not connect or log in without a prompt."""
     return bool(NO_LOGIN.search(err or ""))
+
+
+def login_hint(host) -> str:
+    return f"log in once with: ssh {host} true"
+
+
+def with_hint(host, err) -> str:
+    """`err`, with the login hint on its last line when the connection is the problem."""
+    return f"{err.rstrip().rstrip('.')}; {login_hint(host)}" if no_login(err) else err
 
 
 def tail(text, n=8) -> str:
