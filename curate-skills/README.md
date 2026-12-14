@@ -4,11 +4,12 @@ A Claude Code plugin that turns a plain-language description of a scientific wor
 workflow that runs on [FaaSr](https://faasr.io) or [Pegasus](https://pegasus.isi.edu), written as a
 CWL `workflow.yml`.
 
-**What it is.** A pipeline of stages — skeleton → reuse → resolve → generate → emit → (deploy →
-monitor) → finalize — that stops at **human approval gates** after each stage. Functions are
-generated one at a time by a subagent and stub-tested locally (called on local copies of their
-input files, in an isolated environment) before you see them. Verified functions go into a
-catalog that later runs reuse.
+**What it is.** A pipeline of stages that stops at **human approval gates**:
+skeleton → reuse → resolve → generate → emit → (deploy → monitor) → finalize.
+
+- A subagent writes the functions one at a time. Each is stub-tested on your machine, on local copies
+  of its input files, before you see it.
+- Verified functions go into a catalog that later runs reuse.
 
 ### Skills
 
@@ -109,10 +110,10 @@ run it the same way. The sketch is reconstructed, not the paper's verbatim promp
 Each gate shows a table and waits. Type **approve**, **stop**, or the change you want in your own
 words.
 
-Before Gate 1 you are asked for the **workflow's name** (lower-case words joined by dashes). It
-becomes the workflow's ID, `<name>-v<N>`: if the name is already in your catalog, you choose whether
-this is a new version of that workflow or pick another name. The version number is assigned when
-you approve Gate 4.
+Before Gate 1 you are asked for the **workflow's name** (lower-case words joined by dashes).
+
+- It becomes the workflow's ID, `<name>-v<N>`. The version number is assigned when you approve Gate 4.
+- If the name is already in your catalog, you choose: a new version of that workflow, or another name.
 
 | Gate | After | You review |
 |---|---|---|
@@ -305,13 +306,22 @@ your bucket
   `<workflow-id>` in all the paths above), or tear the other one down.
 
 ### 5. Monitor
-Under `/curate`, monitoring starts after invoke and watches the run for up to 10 minutes,
-with one line per function as it changes (`… running`, `✓ succeeded`, `✗ failed: <reason>`).
-On success, finalize follows. On failure or timeout, the run stops; to re-check the same
-invocation (nothing is redeployed; the new result replaces the old one):
-```
-/curate-skills:curate-monitor --run <workflow-id>/<run-id> --minutes 20
-```
+Under `/curate`, monitoring starts after invoke and watches the run for up to 10 minutes. It prints one
+line per function as it changes (`… running`, `✓ succeeded`, `✗ failed: <reason>`).
+
+- **Success:** finalize follows.
+- **Failure or timeout:** the run stops. To check the same run again (nothing is redeployed):
+
+  ```
+  /curate-skills:curate-monitor --run <workflow-id>/<run-id> --minutes 20
+  ```
+
+- **Results** stay in your bucket. To copy them into the run's `outputs/`, type this in Claude Code, in
+  the project's folder (`--all` adds the intermediate files):
+
+  ```
+  ! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/monitor.py download-outputs --run <workflow-id>/<run-id>
+  ```
 
 ## Run on Pegasus (optional)
 
@@ -468,11 +478,15 @@ The monitor then follows the run, as for FaaSr, and Gate 5 comes after success.
 | Monitor time | `--minutes N` (curate-monitor) | `CURATE_MONITOR_MINUTES` | `10` |
 | Deploy name suffix | `--name-suffix` (deploy.py) | `CURATE_DEPLOY_NAME_SUFFIX` | none: the deployment is named `<workflow-id>` |
 
-A flag beats the environment variable, which beats the default. `CURATE_DEPLOY_NAME_SUFFIX` and
-`CURATE_MONITOR_MINUTES` can also go in `~/.config/curate/.env` (the environment overrides it). A run pins the first two when
-it starts and the monitor time when monitoring starts. Stub tests run every rank of a ranked
-step, install the function's packages in a separate uv environment (not fully isolated; see "Known
-gap" under Run on Pegasus) and require every declared output.
+- A flag beats the environment variable, which beats the default.
+- `CURATE_DEPLOY_NAME_SUFFIX` and `CURATE_MONITOR_MINUTES` can also go in `~/.config/curate/.env`. The
+  environment overrides it.
+- A session keeps the catalog folder and the attempts it started with. The monitor time is fixed when
+  monitoring starts.
+
+Stub tests run every rank of a ranked step and require every declared output. They install the
+function's packages in a separate uv environment (see "Known gap" in
+[How the images work](#3-how-the-images-work)).
 
 The plugin also declares Claude Code plugin settings (`catalog_dir`, `mga_retries`,
 `monitor_minutes`), but **they don't apply when the plugin is loaded with
@@ -482,79 +496,56 @@ The plugin also declares Claude Code plugin settings (`catalog_dir`, `mga_retrie
 
 In the folder you started in (the project):
 
-- `workflows/`: CURATE's published workflows, marked by `workflows/.curate-workflows` (CURATE
-  refuses to publish into an existing `workflows/` folder without that marker).
-  - `workflows/<name>-v<N>/`: a version, published when Gate 4 is approved and never edited
-    afterwards (`workflow.yml` in CWL with `s:identifier`, `s:version` and `curate:content_hash`;
-    `inputs.yml`; `functions/`), and `approved.json` (the spec Gate 4 approved, checked against the
-    version whenever it is read, so `--start-at deploy --workflow` can run it again).
-    `inputs.yml` is part of the version: if it was edited, the deploy is refused; make a new
-    version instead (versions published before its hash was recorded are not checked). Giving one run its own
-    input values is a later feature.
-  - `workflows/<name>-v<N>/runs/<run-id>/`: one run of it, `<name>-v<N>/<run-id>`: its own
-    `state.json`, the target's `bundle/` (built from the version once the target is chosen),
-    `manifest.json` (the version's hash, the CURATE version, the target, the bundle's hash),
-    `deploy/` (FaaSr's deploy copy), `deploy-log.jsonl` (every path a deploy step wrote, here, on
-    GitHub, in S3 or on a Pegasus host), `logs/`, `monitor-report.md`, Pegasus's `work/`
-    (with an ssh host it is on that host), and **`outputs/`, the run's results folder**: Pegasus copies the delivered files
-    there when the workflow finishes; for FaaSr, `monitor.py download-outputs --run <run>` copies
-    the same files from S3 to the same paths (a later download fills in what was missing and never
-    overwrites). Either way `outputs/manifest.json` records the run, target and result, and each
-    file's path, size and sha256, in the same form; what only one target has is under
-    `target_details`. `--all` also copies every intermediate file into
-    `outputs/_all/`, which `workflows/.gitignore` ignores.
-  - `workflows/.gitignore`, written the first time CURATE publishes: it keeps every version and,
-    of each run, `outputs/` (but not `outputs/_all/`) and `monitor-report.md`, and ignores the rest of each run (bundle,
-    work folders, logs, deploy copies, state files), so you can commit `workflows/` and move it
-    between machines. CURATE never rewrites it once it exists; edit it freely.
-  - **Copying a version to another project or machine:** copy its folder into that project's
-    `workflows/`, **without `runs/`**, then deploy it there with `--start-at deploy --workflow`:
-    ```bash
-    mkdir -p workflows
-    rsync -a --exclude runs maxwell:<project>/workflows/<name>-v<N> workflows/
-    ```
-    Nothing in the version names a folder of the old machine, and `approved.json` has the spec. Its
-    runs do (their `state.json` has full paths), so a copied run can't be monitored or resumed; its
-    `outputs/` are ordinary files you can copy anywhere. If `workflows/` has no `.curate-workflows` yet, the
-    first deploy adds it, as long as the folder holds only versions. Don't copy over a version with
-    the same name: versions are numbered per project and catalog. The session stays in the old
-    project, so changing the workflow (a new version with `--from-run`) is done there. A version without an
-    `approved.json` (published before it existed) can only be deployed from the project that made it.
-- `.curate/sessions/<session_id>/`: a /curate session's state (`state.json`), one folder per
-  function (spec, code, test data, stub-test log), gate history, and `draft/` (the workflow draft
-  emit writes and Gate 4 approves: `workflow.yml`, `inputs.yml`, `functions/`). Add `.curate/` to
-  `.gitignore`. Session and run IDs look like `20261118-012903-a3f9`.
-- `.curate/project-id`: a random id; a FaaSr deployment's marker records which projects use it
-  by this id (never by a folder path). `.curate/mga_guard.log`: writes the guard denied.
-- Projects made before this layout keep their versions and runs in `.curate/workflows/` and their
-  sessions in `.curate/runs/`. CURATE keeps using what is there: a version there stays there, and
-  its new runs (with their `outputs/`) go in its own `runs/`; a session there keeps its old run
-  files (`deploy/`, `pegasus/`). New versions, even of the same workflow, are published in
-  `workflows/`, so such a project can have both. There is no command to move the old ones yet;
-  don't move them by hand, since saved states record their full paths. If git ignores `.curate/`,
-  as above, it ignores those versions and their outputs too.
-- The FaaSr bundle (`workflow.json`, `functions/`, `external_inputs.json`, `outputs.json`) is the
-  run's `bundle/`; only secret **names** are written. The Pegasus bundle there is the workflow
-  folder: Pegasus's `workflow.yml` (no host paths), `functions/`, `inputs/`; the host's catalogs
-  and `pegasus.properties` go in `work/`. Sessions approved before workflow versions (whose bundle
-  was in `faasr_output/` or `.curate/runs/<id>/pegasus/ir/`) can no longer be deployed, run or
-  monitored: start again from their spec (`--start-at emit --from-run <session_id>`). Versions
-  published before generated file names kept the spec's names and extensions (`curate:name`) are
-  refused at deploy: publish a new version with `--start-at emit --from-run <session_id>`.
+```text
+<project>/
+├── workflows/
+│   └── <name>-v<N>/              one version, published when you approve Gate 4
+│       ├── workflow.yml          the workflow, in CWL
+│       ├── inputs.yml            its input values
+│       ├── functions/            the code
+│       ├── approved.json         what you approved, so it can be run again
+│       └── runs/<run-id>/        one run of it
+│           ├── bundle/           what was built for FaaSr or Pegasus
+│           ├── outputs/          the results
+│           ├── monitor-report.md the monitor's details
+│           └── state.json        how far the run is
+└── .curate/                      add this to .gitignore
+    ├── sessions/<session_id>/    one /curate session: its functions, tests and gates
+    ├── sketches/                 your sketches
+    └── project-id                a random id that marks this project's deployments
+```
 
 Elsewhere:
 
-- Your action repo (FaaSr): `functions/<workflow-id>/`, `.github/workflows/<workflow-id>-<action>.yml`
-  and `workflows/<workflow-id>/deployment.json` (one deployment per version), and
-  `workflows/<workflow-id>/<run-id>.json` per run. Your bucket: `<workflow-id>/<run-id>/` per run,
-  and FaaSr's logs under `FaaSrLog/<workflow-id>/`.
-- A Pegasus host over ssh: `~/curate-runs/<workflow-id>/<run-id>/`.
-- The catalog folder (`~/.curate/catalog` by default): `functions/<uuid>.json`; workflows as
-  `workflows/<name>-v<N>.json` (each save is a new version; older entries keep `<uuid>.json`) and
-  their version folders in `versions/<name>-v<N>/`; `reservations.json` records the version number
-  each older uuid entry holds (so new versions never take it).
-- `~/.config/curate/.env`: your deploy and Pegasus settings (mode 600), read by deploy, monitor
-  and doctor; an environment variable of the same name overrides it.
+```text
+your machine
+├── ~/.config/curate/.env       your deploy and Pegasus settings
+└── ~/.curate/catalog/          the catalog
+the Pegasus host
+├── ~/curate-runs/<workflow-id>/<run-id>/   one run (only with an ssh host)
+└── ~/curate-images/                        the images
+```
+
+For your action repo and bucket, see [Deploy](#4-deploy).
+
+- **Versions are never edited,** including `inputs.yml`: deploy refuses an edited one. To change
+  anything, make a new version.
+- **`workflows/` is CURATE's folder.** If you already have one that CURATE didn't make, it refuses to
+  publish there. Start in another folder.
+- **You can commit `workflows/`.** Its `.gitignore` keeps every version and each run's `outputs/` and
+  `monitor-report.md`, and ignores the rest. You can edit it.
+- **Copying a version** to another project or machine: copy its folder without `runs/`, then deploy it
+  there with `--start-at deploy --workflow <workflow-id>`. Don't copy over a version of the same name.
+
+  ```bash
+  mkdir -p workflows
+  rsync -a --exclude runs maxwell:<project>/workflows/<name>-v<N> workflows/
+  ```
+
+- **Old projects** keep their versions in `.curate/workflows/` and their sessions in `.curate/runs/`.
+  Both still work; don't move them by hand. New versions go in `workflows/`.
+- **Some old sessions and versions can't be deployed any more.** Deploy says so. Make a new version with
+  `/curate-skills:curate --start-at emit --from-run <session_id>`.
 
 ## License
 
