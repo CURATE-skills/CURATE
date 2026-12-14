@@ -306,6 +306,28 @@ def test_launch_reports_reused_images(peg_run, fake):
     assert {i["image_source"] for i in state(peg_run)["pegasus"]["images"].values()} == {"reused"}
 
 
+H1, H2 = "47e8937b1a40", "c69561804e6e"
+
+
+@pytest.mark.parametrize("host, shown", [(None, "this machine"), ("maxwell", "maxwell")])
+@pytest.mark.parametrize("one, two", [("built", "built"), ("reused", "reused"), ("built", "reused")])
+def test_launch_lists_each_image(peg_run, fake, monkeypatch, host, shown, one, two):
+    if host:
+        monkeypatch.setenv("CURATE_PEGASUS_HOST", host)
+    steps = {s: {"image_hash": h, "image_source": src, "base_image": "python:3.13-slim"}
+             for s, h, src in (("compare", H1, one), ("fetch", H2, two), ("plot", H2, two))}
+    answer = {"ok": True, "images": {H1: {"source": one}, H2: {"source": two}}, "steps": steps}
+    monkeypatch.setattr(PD, "RUN", lambda cmd, timeout=600:
+                        (0, json.dumps(answer), "") if " image " in cmd[-1] else fake(cmd, timeout))
+    out = run_steps(peg_run, "prepare", *(["copy"] if host else []), "launch")
+    first, *lines = out["message"].split("\n")
+    n = [one, two].count("built")
+    assert first.startswith(f"images on {shown}: {n} built, {2 - n} reused; submitted `")
+    assert lines == [f"- {H1} ({one}): compare -> {shown}:~/curate-images/{H1}.tar",
+                     f"- {H2} ({two}): fetch, plot -> {shown}:~/curate-images/{H2}.tar"]
+    assert state(peg_run)["pegasus"]["images"] == steps
+
+
 def test_a_failed_image_step_stops_launch_before_submit(peg_run, fake):
     run_steps(peg_run, "prepare")
     fake.image_error = "step map imports scipy, which isn't in its image; declare it and make a new version"

@@ -10,6 +10,7 @@ import runstate
 
 import envfile
 import pegasus_deploy as PD
+import pegasus_monitor as PM
 import spec as S
 from conftest import ok
 from test_pegasus_deploy import Fake, peg_run, run_steps  # noqa: F401  (fixtures)
@@ -91,6 +92,27 @@ def test_gate5_shows_the_step_images(launched, monkeypatch, capsys):  # noqa: F8
     assert out["result"] == "success"
     md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
     assert "- Images: 1 from python:" in md and "(1 built, 0 reused)" in md and "- Image: `" not in md
+
+
+@pytest.mark.parametrize("host, shown", [(None, "this machine"), ("maxwell", "maxwell")])
+@pytest.mark.parametrize("one, two, counts", [("built", "built", "2 built, 0 reused"),
+                                              ("reused", "reused", "0 built, 2 reused"),
+                                              ("built", "reused", "1 built, 1 reused")])
+def test_gate5_lists_each_image(launched, monkeypatch, capsys, host, shown, one, two, counts):  # noqa: F811
+    poll(launched, Host([ALL], collect=report()), monkeypatch)
+    h1, h2 = "47e8937b1a40", "c69561804e6e"
+    s = state(launched)
+    s["pegasus"].update(host=host, images={
+        st_: {"image_hash": h, "image_source": src, "base_image": "python:3.13-slim"}
+        for st_, h, src in (("compare", h1, one), ("fetch", h2, two), ("plot", h2, two))})
+    want = [f"- Images: 2 from python:3.13-slim ({counts})",
+            f"  - {h1} ({one}): compare -> {shown}:~/curate-images/{h1}.tar",
+            f"  - {h2} ({two}): fetch, plot -> {shown}:~/curate-images/{h2}.tar"]
+    assert PM.images_lines(s["pegasus"]) == want
+    s["monitor"]["summary"] = PM.summary_md(s["pegasus"], "success", {}, None, None)
+    runstate.save(launched, s)
+    md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
+    assert "\n".join(want) in md
 
 
 def test_start_at_deploy_has_no_image_option(source_run, capsys):  # noqa: F811
@@ -239,6 +261,8 @@ def test_a_run_prepared_before_step_images_is_monitored_collected_and_finalized(
     assert S.require_problems(S.load_state(launched), "finalize") == []
     md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
     assert f"- Image: `{OLD_IMG}`" in md and "- Images:" not in md  # the one image it ran in
+    assert "curate-images" not in md and PM.images_lines(state(launched)["pegasus"]) == [f"- Image: `{OLD_IMG}`"]
+    assert PM.image_list({}, "maxwell") == []
 
 
 def test_start_at_deploy_from_a_version_approved_with_an_image_choice(peg_run, monkeypatch, tmp_path, capsys):  # noqa: F811

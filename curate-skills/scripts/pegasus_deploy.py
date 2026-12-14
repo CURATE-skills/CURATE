@@ -45,6 +45,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import envfile  # noqa: E402
 import hostcmd  # noqa: E402
 import leakcheck  # noqa: E402
+import pegasus_monitor as PM  # noqa: E402
 import pegasus_target as P  # noqa: E402
 import spec as S  # noqa: E402
 from curate_models import WorkflowSpec  # noqa: E402
@@ -441,7 +442,8 @@ def _launch(run_p, s, st, lay, overwrite_own, inputs_dir) -> dict:
             "message": images_message(images, host or "this machine") + "; "
                        + f"submitted `{rec['workflow']}` to HTCondor"
                        + (f" (DAGMan cluster {rec['dagman_cluster']})" if rec.get("dagman_cluster") else "")
-                       + f"; Pegasus run folder {rec['run_dir']}"}
+                       + f"; Pegasus run folder {rec['run_dir']}"
+                       + "".join("\n" + line for line in PM.image_list(images["steps"], host))}
 
 
 def status(run: str) -> dict:

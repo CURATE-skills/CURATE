@@ -300,9 +300,9 @@ two rules (`pegasus_deploy.py`, `monitor.py`), or in Claude Code:
   all of them) and checked: Python, pip, and that each declared package imports. Then each step's
   function module is imported in its image, every launch: a module that imports an undeclared
   package stops the run with "step S imports M, which isn't in its image; declare it and make a new
-  version". The first run of a version builds; later runs reuse. Launch says how many were built
-  and reused, and Gate 5 shows it. If launch times out, the build may still be running on the
-  host; it's safe to run launch again.
+  version". The first run of a version builds; later runs reuse. Launch and Gate 5 say how many were
+  built and reused, and list each image: its steps and its tar. If launch times out, the build may
+  still be running on the host; it's safe to run launch again.
 - **Files in `~/curate-images/`**, per image: `<hash>.tar` (the image Pegasus loads),
   `<hash>.Dockerfile`, `<hash>.freeze` (`pip freeze` inside the image) and `<hash>.log` (the build
   log). Nothing deletes them: to free space, delete files there yourself (and the `curate-env:<hash>`
