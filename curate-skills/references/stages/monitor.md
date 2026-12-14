@@ -77,6 +77,10 @@ The last entry of `lines` is the verdict (`✓ workflow succeeded` / `✗ workfl
 | `failure` | the run is stopped. Print `stop_message` exactly (`/curate --resume` first, then `recheck_command`, which re-checks the same invocation and can replace the verdict), then one line: the details are in the `details` file. |
 | `timeout` | the run is stopped. Print `stop_message` exactly (`/curate --resume` first, then `recheck_command`, which continues watching the same invocation with a fresh budget). |
 
+A poll that returns `ok: false` with an `error` and no `result` recorded nothing: the run is still at
+`monitor` (e.g. a finished Pegasus run whose results could not be fetched from the ssh host). Print
+the `error` exactly and stop; `/curate-skills:curate-monitor --run <run>` tries again.
+
 Only if the user asks why or for details: read the `details` file the poll returned
 (`monitor-report.md` in the run) and answer from it. Job-log text is never shown or saved; excerpts there are
 redacted by `monitor.py`.

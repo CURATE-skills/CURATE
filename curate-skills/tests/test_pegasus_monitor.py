@@ -220,6 +220,81 @@ def test_remote_status_collect_and_fetch(peg_run, monkeypatch, tmp_path):  # noq
     assert mon["deliver_dir"] == str(res / "deliver") and mon["run_report"] == str(res / "run-report.json")
 
 
+@pytest.fixture
+def remote(peg_run, monkeypatch, tmp_path):  # noqa: F811
+    """A run launched on the ssh host maxwell."""
+    monkeypatch.setenv("CURATE_PEGASUS_HOST", "maxwell")
+    monkeypatch.setattr(PD, "RUN", Fake(tmp_path))
+    run_steps(peg_run, "prepare", "copy", "launch")
+    return peg_run
+
+
+class ScpFails(Host):
+    """The scp whose source ends with `name` fails, `times` times."""
+
+    def __init__(self, *a, name="deliver", times=1, err="scp: Connection closed\n", **kw):
+        super().__init__(*a, **kw)
+        self.name, self.times, self.err = name, times, err
+
+    def __call__(self, cmd, timeout=600):
+        if cmd[0] == "scp" and cmd[-2].endswith("/" + self.name) and self.times:
+            self.times -= 1
+            self.calls.append(cmd)
+            return 255, "", self.err
+        return super().__call__(cmd, timeout)
+
+
+@pytest.mark.parametrize("name", ["run-report.json", "deliver"])
+def test_a_failed_fetch_is_reported_and_not_a_success(remote, monkeypatch, capsys, name):
+    host = ScpFails([ALL], collect=report(), name=name)
+    before = state(remote)
+    work = before["pegasus"]["work_dir"]
+    monkeypatch.setattr(PM, "RUN", host)
+    c = Clock()
+    code = monitor.main(["poll", "--run", str(remote)], clock=c, sleep=c.sleep)
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2 and out["ok"] is False and "result" not in out
+    assert f"scp from maxwell:{work}/{name} failed" in out["error"] and "scp: Connection closed" in out["error"]
+    # not marked succeeded (or failed): still at monitor, nothing recorded, no outputs/
+    s = state(remote)
+    assert s["stage"] == "monitor" and s.get("monitor") == before.get("monitor") and s["history"] == before["history"]
+    outdir = Path(s["execution"]["dir"]) / "outputs"
+    assert not outdir.exists()
+    # polling again retries the copy
+    out = poll(remote, host, monkeypatch)
+    assert out["result"] == "success" and state(remote)["stage"] == "finalize"
+    assert (outdir / "results" / "word_count_5.json").is_file()
+
+
+@pytest.mark.parametrize("err,login", [
+    ("me@maxwell: Permission denied (publickey,keyboard-interactive).\nscp: Connection closed", True),
+    ("me@maxwell: Permission denied (publickey,password).", True),
+    ("Host key verification failed.", True),
+    ("ssh: connect to host maxwell port 22: Connection refused", True),
+    ("Connection closed by 10.0.0.1 port 22", True),
+    ("Control socket connect(/Users/me/.ssh/cm-me@maxwell:22): Connection refused", True),
+    ("mux_client_request_session: read from master failed: Broken pipe", True),
+    ("scp: /h/work/deliver: Permission denied", False),  # the file's, not the login's
+    ("scp: /h/work/deliver: No such file or directory", False),
+    ("scp: write local \"x\": No space left on device", False)])
+def test_a_failed_fetch_says_to_log_in_when_the_connection_is_the_problem(remote, monkeypatch, err, login):
+    with pytest.raises(PM.InputError) as e:
+        poll(remote, ScpFails([ALL], collect=report(), err=err), monkeypatch)
+    end = "; log in once with: ssh maxwell true, then run the monitor again" if login else "; run the monitor again to retry"
+    assert str(e.value).endswith("They are still on maxwell" + end)
+    assert state(remote)["stage"] == "monitor"
+
+
+def test_a_failed_run_that_delivered_nothing_is_a_failure_not_a_fetch_error(remote, monkeypatch):
+    """The host has no deliver/ folder then, so it is not fetched."""
+    bad = st("failure", done=["generate_text"], failed=["split"], exit_=1)
+    host = ScpFails([bad], collect=report("failure (DAGMan status 1)", delivered=[], missing=["word_count_1.json"]), times=99)
+    out = poll(remote, host, monkeypatch)
+    assert out["result"] == "failure" and state(remote)["stage"] == "stopped"
+    assert [c[-2].rsplit("/", 1)[1] for c in host.calls if c[0] == "scp"] == ["run-report.json"]
+    assert (Path(state(remote)["execution"]["dir"]) / "outputs" / "FAILED.txt").is_file()
+
+
 # ── monitor.py dispatch ──
 
 def test_monitor_cli_dispatches_without_github(launched, monkeypatch, capsys):

@@ -110,14 +110,19 @@ def local_dir(run: Path, s: dict) -> Path:
     return Path(run) / "pegasus"
 
 
-def _fetch(run: Path, w: dict, s: dict | None = None) -> Path:
-    """An ssh host's run-report.json and deliver/ -> <local>/result/ (this run's own folder)."""
-    dest = local_dir(run, s or {}) / "result"
+def _fetch(run: Path, w: dict, s: dict, report: dict) -> Path:
+    """An ssh host's run-report.json and deliver/ -> <local>/result/ (this run's own folder).
+    deliver/ exists there only if `report` (collect's) lists delivered files. A failed copy raises
+    before anything is recorded: the run stays at monitor, and polling again retries it."""
+    dest = local_dir(run, s) / "result"
     dest.mkdir(parents=True, exist_ok=True)
-    for src in (f"{w['work']}/run-report.json", f"{w['work']}/deliver"):
+    for src in (f"{w['work']}/run-report.json", *([f"{w['work']}/deliver"] if report.get("delivered") else [])):
         code, _, err = RUN(["scp", "-r", "-q", *hostcmd.SSH_OPTS, f"{w['host']}:{src}", str(dest) + "/"], timeout=600)
-        if code != 0 and src.endswith(".json"):
-            raise InputError(f"could not fetch {w['host']}:{src} ({hostcmd.tail(err, 2)})")
+        if code != 0:
+            retry = (f"log in once with: ssh {w['host']} true, then run the monitor again" if hostcmd.no_login(err)
+                     else "run the monitor again to retry")
+            raise InputError(f"the workflow finished, but its results could not be fetched: scp from {w['host']}:{src} "
+                             f"failed ({hostcmd.tail(err, 2)}). They are still on {w['host']}; {retry}")
     return dest
 
 
@@ -312,7 +317,7 @@ def poll(run: str, chunk=None, report_only=False, minutes=None, interval=None, c
     else:
         report = _backend(w, "collect")
         if w["host"]:
-            dest = _fetch(run_p, w, s)
+            dest = _fetch(run_p, w, s, report)
             deliver = str(dest / "deliver")
             report_file = str(dest / "run-report.json")
         else:

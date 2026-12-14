@@ -8,6 +8,7 @@ modules, as in a terminal.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -56,6 +57,17 @@ def on(host, command: str, runner=run, timeout=600):
     if host is None:
         return runner(["sh", "-c", command], timeout=timeout)
     return runner(["ssh", *SSH_OPTS, host, command], timeout=timeout)
+
+
+# ssh's own errors when there is no usable connection or login. "Permission denied (publickey,...)" is
+# ssh's; a file's "Permission denied" (no list of methods) is not a login problem.
+NO_LOGIN = re.compile(r"permission denied \(|host key verification failed|connection (refused|closed|reset)"
+                      r"|control ?(socket|path)|mux_client", re.I)
+
+
+def no_login(err) -> bool:
+    """ssh/scp failed because it could not connect or log in without a prompt."""
+    return bool(NO_LOGIN.search(err or ""))
 
 
 def tail(text, n=8) -> str:
