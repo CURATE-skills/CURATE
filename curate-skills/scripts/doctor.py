@@ -49,7 +49,7 @@ DEPLOY_VARS = ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_S3_ENDPOINT", "F
                "FAASR_S3_REGION")  # emit.PLACEHOLDER_VARS: filled into the deploy copy
 S3_KEY_VARS = ("S3_AccessKey", "S3_SecretKey")  # or their upper-case spelling, as deploy.env_key
 UV_TIMEOUT = 600  # first run downloads Python 3.13 and packages
-LAUNCH = f"{FOREGROUND_VAR}=1 claude --add-dir <path to curate-skills> --plugin-dir <path to curate-skills>"
+LAUNCH = f"{FOREGROUND_VAR}=1 claude --plugin-dir <path to curate-skills>"
 CLASSIC_HOWTO = ("Create a classic token (GitHub → Settings → Developer settings → Personal access tokens → "
                  "Tokens (classic)) with scopes repo and workflow, and put it in GH_PAT")
 

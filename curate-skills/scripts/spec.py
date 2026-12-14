@@ -339,7 +339,7 @@ def preflight_error() -> str:
     return (f"{FOREGROUND_VAR} is not set to 1 in this Claude Code session, so curate-mga "
             "subagents would run in the background and the session would stall after each "
             "one. Quit and relaunch with the `curate` shell alias, which sets it: "
-            f"alias curate='{FOREGROUND_VAR}=1 claude --add-dir <path to curate-skills> --plugin-dir <path to curate-skills>' "
+            f"alias curate='{FOREGROUND_VAR}=1 claude --plugin-dir <path to curate-skills>' "
             "(see the plugin README). Then resume with /curate --resume <run_id>.")
 
 

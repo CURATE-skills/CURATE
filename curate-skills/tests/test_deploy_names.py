@@ -444,7 +444,9 @@ def test_docs_describe_version_names_list_and_teardown_and_no_cs_default():
     assert "A workflow version is deployed once, named after its workflow id (`<workflow-id>`)" in readme
     assert "`/curate-skills:curate-deploy --list` shows each workflow version with runs in this project" in readme
     assert all(x in readme for x in D.RUN_STATUSES)
-    assert "`--teardown --run <workflow-id>/<run-id>` deletes that run's payload, outputs and logs" in readme
+    assert ("`/curate-skills:curate-deploy --teardown --run <workflow-id>/<run-id>` deletes that run's payload, "
+            "outputs and logs") in readme
+    assert "`/curate-skills:curate-deploy --teardown --workflow <workflow-id> --all` deletes its deployment" in readme
     assert "MMDD" not in readme
     for f in ("README.md", ".env.template", "skills/curate-deploy/SKILL.md", "references/stages/deploy.md",
               "references/stages/monitor.md", "scripts/doctor.py"):
