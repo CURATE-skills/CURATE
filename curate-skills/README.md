@@ -216,10 +216,32 @@ From the clone's `curate-skills/` folder:
 ```bash
 mkdir -p ~/.config/curate && cp .env.template ~/.config/curate/.env && chmod 600 ~/.config/curate/.env
 ```
-Fill it in with an editor; each line's comment says what goes there. Deploy, monitor
-and doctor read this file themselves; environment variables override it.
+Fill it in with an editor. The comments in the file say where to find each value.
 
 > **Never paste a secret into Claude Code.** If you did, revoke it and make a new one.
+
+| Name | What it is | Example | Secret? |
+|---|---|---|---|
+| **GitHub** | | | |
+| `FAASR_GH_USERNAME` | Your GitHub user or organisation name | `alice-smith` | no |
+| `FAASR_ACTION_REPO` | Your action repo: the name only, not `owner/repo` | `faasr-actions` | no |
+| `FAASR_ACTION_BRANCH` | The repo's default branch; empty means `main` | `main` | no |
+| `GH_PAT` | Your classic GitHub token (`repo` + `workflow`) | `ghp_…` | **yes** |
+| **S3** | | | |
+| `FAASR_S3_ENDPOINT` | The S3 service's URL | `https://s3.us-east-1.amazonaws.com` | no |
+| `FAASR_S3_BUCKET` | The bucket name only: no `s3://`, no folder | `my-faasr-data` | no |
+| `FAASR_S3_REGION` | The bucket's region | `us-east-1` | no |
+| `S3_AccessKey` | The key pair's access key ID | `AKIA…` | **yes** |
+| `S3_SecretKey` | The key pair's secret access key | 40 characters | **yes** |
+| **Optional** | | | |
+| `CURATE_DEPLOY_NAME_SUFFIX` | Text added to the deployment's name; empty means none | `-alice` | no |
+| `CURATE_MONITOR_MINUTES` | How long the monitor watches a run; empty means 10 | `20` | no |
+
+- Write each value right after the `=`, without spaces.
+- The three secrets must also be Actions secrets on the repo, under the same names (see
+  [Prerequisites](#1-prerequisites)).
+- The `CURATE_PEGASUS_…` lines are only for [Pegasus](#run-on-pegasus-optional).
+- Deploy, monitor and doctor read this file themselves; environment variables override it.
 
 ### 3. Check
 
@@ -227,15 +249,17 @@ and doctor read this file themselves; environment variables override it.
 /curate-skills:curate-doctor --deploy --online
 ```
 
-Read-only check of the file, token, repo, branch and bucket. It also warns when two lines of the
-file run together (a missing newline) or a secret has an implausible length (cut short or run on).
-Values are never shown.
+This only reads. It checks the file, token, repo, branch and bucket, and warns about secrets that
+look cut short or run together. Values are never shown.
 
-**Auto mode** blocks deploy after the first step. Use manual mode (Shift+Tab) for deploy (it asks
-before each command), or add these to the `allow` list in `~/.claude/settings.json` — deploy offers
-to, and `doctor --deploy` prints them with your path; in Claude Code,
-`! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/allow_deploy.py` adds them
-(`--project` for this project only; it backs the file up and shows the change):
+**Auto mode** blocks deploy after the first step. Choose one:
+
+- Use manual mode (Shift+Tab) for deploy. It asks before each command.
+- Or allow deploy's two scripts. Type this in Claude Code (`--project` for this project only):
+  `! uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/allow_deploy.py`
+
+The second adds these rules to `~/.claude/settings.json`, after backing it up:
+
 ```
 Bash(uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/deploy.py *)
 Bash(uv run --quiet /absolute/path/to/CURATE/curate-skills/scripts/monitor.py *)
@@ -249,22 +273,36 @@ After a read-only preflight, deploy asks before each of four steps:
 3. **Register:** GitHub Actions files
 4. **Invoke:** start the workflow
 
-A workflow version is deployed once, named after its workflow id (`<workflow-id>`): its function
-files, Actions files and a marker (`workflows/<workflow-id>/deployment.json`) recording which version
-it is. Each run of that version adds only its own payload (`workflows/<workflow-id>/<run-id>.json`)
-and S3 folder (`<workflow-id>/<run-id>/`), so two runs never share either; a later run reuses the
-deployment when it is byte-identical. A deployment of another version under the same name is
-refused (tear it down, or set `CURATE_DEPLOY_NAME_SUFFIX`); one of this version whose files differ
-is refused until `deploy.py update-deployment --workflow <workflow-id>` re-pushes them.
-`/curate-skills:curate-deploy --list` shows each workflow version with runs in this project: its
-FaaSr deployment (repo, when deployed, the projects its marker lists, whether it was torn down) and
-a table of every run on either target, with its target and status: active, finished, not invoked
-(FaaSr), not launched (Pegasus) or torn down (FaaSr); and the monitor's recorded result: success,
-failed, timeout or unknown. A Pegasus run has no deployment.
-`--teardown --run <workflow-id>/<run-id>` deletes that run's payload, outputs and logs, and `--teardown --workflow
-<workflow-id> --all` the version's whole deployment and every run's files, each after asking once
-whether to keep the outputs (the default), delete them too, or download them first. Local run
-folders are never deleted.
+This is what deploy creates:
+
+```text
+your action repo
+├── functions/<workflow-id>/                        the function files
+├── .github/workflows/<workflow-id>-<action>.yml    one per action
+└── workflows/<workflow-id>/
+    ├── deployment.json                             one per version
+    └── <run-id>.json                               one per run
+your bucket
+├── <workflow-id>/<run-id>/                         one folder per run: its outputs
+└── FaaSrLog/<workflow-id>/                         FaaSr's logs
+```
+
+- **Once per version.** A workflow version is deployed once, named after its workflow id
+  (`<workflow-id>`). Each later run adds only its own `<run-id>.json` and S3 folder.
+- **See what is deployed.** `/curate-skills:curate-deploy --list` shows each workflow version with
+  runs in this project, and each run's status: active, finished, not invoked, not launched
+  (Pegasus) or torn down.
+- **Remove one run:** `/curate-skills:curate-deploy --teardown --run <workflow-id>/<run-id>` deletes
+  that run's payload, outputs and logs.
+- **Remove a version:** `/curate-skills:curate-deploy --teardown --workflow <workflow-id> --all`
+  deletes its deployment and every run's files.
+- **Both teardowns** first ask whether to keep the outputs (the default), delete them or download
+  them. Local run folders are never deleted.
+- **Files in the repo were changed?** Deploy refuses and names the fix:
+  `deploy.py update-deployment --workflow <workflow-id>`, which pushes the version's files again.
+  Claude asks before running it.
+- **Name already taken by another version?** Set `CURATE_DEPLOY_NAME_SUFFIX` (it is added to
+  `<workflow-id>` in all the paths above), or tear the other one down.
 
 ### 5. Monitor
 Under `/curate`, monitoring starts after invoke and watches the run for up to 10 minutes,
