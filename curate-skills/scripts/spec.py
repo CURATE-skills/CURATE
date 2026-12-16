@@ -3102,6 +3102,11 @@ def save_preview(s: dict) -> list[str]:
     out += ["", "Functions (only verified ones are saved):"]
     out += [f"- `{x['name']}` — would be stored (keywords: {', '.join(x['keywords'])})" for x in fns["stored"]]
     out += [f"- `{x['name']}` — skipped: {x['reason']}" for x in fns["skipped"]]
+    try:
+        import catalog_save
+        out += ["", *catalog_save.preview_lines(s)]
+    except Exception as e:  # noqa: BLE001 — as above; catalog_save.py plan gives the error itself
+        out += ["", f"Functions in the new catalog layout: could not preview ({type(e).__name__}: {e})"]
     if not wf.get("workflow_id"):
         line = "no published version to store (Gate 4 approval publishes it)"
     elif wf.get("already_in_catalog"):

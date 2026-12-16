@@ -16,7 +16,7 @@ Monitor-minutes setting (`<monitor_minutes>` in the monitor stage file): `${user
 (the plugin setting, filled in here; the stage file uses it in single quotes. If it still reads
 `${user_config…}`, it was not filled in: pass it unchanged, never as a name or a number).
 Script shorthand: `spec.py …` means `uv run --quiet ${CLAUDE_PLUGIN_ROOT}/scripts/spec.py …`
-(likewise `catalog.py`, `scratch.py`, `emit.py`, `stubtest.py`). Each prints JSON with `"ok"`;
+(likewise `catalog.py`, `catalog_save.py`, `scratch.py`, `emit.py`, `stubtest.py`). Each prints JSON with `"ok"`;
 exit 1 = needs attention, 2 = bad input.
 
 Run scripts in the plain form `uv run --quiet <plugin>/scripts/<script>.py …`: no variable assignments, no `&&` chains, no subshells.

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -67,7 +68,15 @@ class VersionExists(StoreError):
     pass
 
 
-class CatalogBusy(StoreError):
+class CatalogUnavailable(StoreError):
+    """The catalog as a whole cannot be used (another format, no lock): no function can be saved."""
+
+
+class ChangedMeanwhile(StoreError):
+    """The function is not as the caller last saw it."""
+
+
+class CatalogBusy(CatalogUnavailable):
     """Another process kept the catalog's lock for the whole wait. Nothing was written."""
 
 
@@ -158,7 +167,7 @@ class Store:
         """Refuse a catalog made by a newer CURATE (no marker: not used in this format yet)."""
         marker = self.root / MARKER
         if marker.exists() and (found := _read_json(marker).get("format")) != FORMAT:
-            raise StoreError(f"{self.root} is a catalog of format {found!r}; this version of CURATE reads format {FORMAT}")
+            raise CatalogUnavailable(f"{self.root} is a catalog of format {found!r}; this version of CURATE reads format {FORMAT}")
 
     def _timeout(self) -> float:
         value = self.lock_timeout if self.lock_timeout is not None else os.environ.get(LOCK_TIMEOUT_ENV) or LOCK_TIMEOUT
@@ -167,7 +176,7 @@ class Store:
         except ValueError:
             seconds = -1
         if not (math.isfinite(seconds) and seconds >= 0):
-            raise StoreError(f"the wait for the catalog's lock ({LOCK_TIMEOUT_ENV}) must be a number of seconds, "
+            raise CatalogUnavailable(f"the wait for the catalog's lock ({LOCK_TIMEOUT_ENV}) must be a number of seconds, "
                              f"0 or more, not {value!r}")
         return seconds
 
@@ -180,7 +189,7 @@ class Store:
             except BlockingIOError:
                 left = deadline - time.monotonic()
             except OSError as e:
-                raise StoreError(f"the catalog {self.root} cannot be locked ({e}); nothing was saved") from e
+                raise CatalogUnavailable(f"the catalog {self.root} cannot be locked ({e}); nothing was saved") from e
             if left <= 0:
                 path = (self.root / LOCK).resolve()
                 raise CatalogBusy(
@@ -347,10 +356,26 @@ class Store:
 
     # ── functions: saving ──
 
-    def save_function(self, function, workflow: str = "", keywords: list[str] | None = None) -> dict:
+    def find_version(self, name: str, function) -> int | None:
+        """The first version with this code and interface, going by the stored hashes."""
+        want = (function_hash.code_hash(function_hash._get(function, "code", "") or ""), function_hash.spec_hash(function))
+        folder = self.function_dir(name)
+        return next((v for v in self.versions_in(folder) if self._hashes(folder / f"v{v}") == want), None)
+
+    def seen(self, name: str) -> str:
+        """What a caller saw of a function: its versions and labels as they are now, for save_function's `expect`."""
+        folder = self.function_dir(name)
+        labels = folder / "function.json"
+        text = labels.read_bytes() if labels.exists() else b""
+        return f"{self.versions_in(folder)} {hashlib.sha256(text).hexdigest()}"
+
+    def save_function(self, function, workflow: str = "", keywords: list[str] | None = None,
+                      relabel: bool = False, expect: str | None = None) -> dict:
         """Save a FunctionSpec (or its dict) with its code: {"name", "version", "created"}. The same code
         and interface as an existing version: that version, and nothing is created. Otherwise the next
         version. `workflow`: where it came from. `keywords`: used by the function's first save only.
+        `relabel`: also give an existing function these keywords (None: as they are) and this description
+        (next_labels). `expect`: what seen() gave; ChangedMeanwhile if that is no longer so.
         A damaged version is refused only when it is the one to reuse."""
         if not isinstance(function, dict):
             function = function.model_dump()
@@ -361,9 +386,11 @@ class Store:
         with self.lock():
             folder = self.function_dir(name)
             have = self.versions_in(folder)
+            if expect is not None and self.seen(name) != expect:
+                raise ChangedMeanwhile(f"function {name} was changed in the catalog meanwhile")
             if (folder / "function.json").exists():
                 _read_json(folder / "function.json")  # unreadable: say so before anything is written
-            same = next((v for v in have if self._hashes(folder / f"v{v}") == (code_hash, spec_hash)), None)
+            same = self.find_version(name, function)
             version = same or max(have, default=0) + 1
             if same:
                 self.get_function(name, same)  # refused if it is no longer what was saved
@@ -374,8 +401,44 @@ class Store:
                         "packages": function_hash.interface(function)["packages"], "spec_hash": spec_hash,
                         "code_hash": code_hash, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         "workflow": workflow})})
-            self._update_labels(name, keywords)
+            before, after = self.next_labels(name, version, function.get("description") if relabel else None,
+                                             keywords, relabel)
+            if after != before:
+                self._replace(folder / "function.json", after)
         return {"name": name, "version": version, "created": not same}
+
+    def next_labels(self, name: str, version: int, description: str | None = None, keywords: list[str] | None = None,
+                    relabel: bool = False) -> tuple[dict | None, dict]:
+        """function.json as it is (None: there is none) and as a save that gave `version` leaves it; writes
+        nothing. `version` may be the next one, not there yet: then `description` is what it will say.
+
+        "latest" follows the folders, also when an earlier save was killed before it got here. The
+        description follows the latest version, or with `relabel` the saved function, unless it was edited by
+        hand: it is not what was last written. That is the description of the version it was written for, or
+        "description_written" if a save changed it without a new version. Keywords change only with `relabel`."""
+        folder = self.function_dir(name)
+        have = self.versions_in(folder)
+        latest, path = max([version, *have]), folder / "function.json"
+        saved = self._described(name, latest) if latest in have else description
+        if not path.exists():
+            return None, {"name": name, "description": (description if version == latest else None) or saved or "",
+                          "keywords": list(keywords or []), "latest": latest}
+        before = _read_json(path)
+        after = {**before, "latest": latest}
+        was = before.get("latest")
+        wrote = before.get("description_written") or (self._described(name, was) if was in have else None)
+        new = description if relabel and description and version == latest else saved if was != latest else None
+        if wrote is not None and before.get("description") == wrote:
+            if new:  # never to nothing
+                after["description"] = new
+                after.pop("description_written", None)
+                if new != saved:
+                    after["description_written"] = new
+        elif was != latest:  # edited by hand: from now on it differs from the latest version's
+            after.pop("description_written", None)
+        if relabel and keywords is not None:
+            after["keywords"] = list(keywords)
+        return before, after
 
     @staticmethod
     def _hashes(version_dir: Path) -> tuple:
@@ -391,23 +454,3 @@ class Store:
             return _read_json(self.function_dir(name) / f"v{version}" / "spec.json").get("description")
         except StoreError:
             return None
-
-    def _update_labels(self, name: str, keywords: list[str] | None) -> None:
-        """function.json after a save, also when an earlier save was killed before it got here: "latest"
-        follows the folders, and the description follows the latest version unless it was edited by hand
-        (it is not the one of the version it was written for, or that version can no longer say)."""
-        folder = self.function_dir(name)
-        have = self.versions_in(folder)
-        latest, path = max(have), folder / "function.json"
-        if not path.exists():
-            self._replace(path, {"name": name, "description": self._described(name, latest) or "",
-                                 "keywords": list(keywords or []), "latest": latest})
-            return
-        labels = _read_json(path)
-        before = labels.get("latest")
-        if before == latest:
-            return
-        was, now = (self._described(name, v) if v in have else None for v in (before, latest))
-        if None not in (was, now) and labels.get("description") == was:
-            labels["description"] = now
-        self._replace(path, {**labels, "latest": latest})

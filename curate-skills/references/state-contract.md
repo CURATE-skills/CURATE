@@ -4,8 +4,8 @@ Two kinds of state, two words:
 
 - A **session** is one `/curate` session, from the sketch to Gate 5:
   `<project>/.curate/sessions/<session-id>/` (its `state.json`, `draft/`, `history/`, `review/`,
-  `work/`). Session commands (`spec.py`, `scratch.py`, `emit.py`, `stubtest.py`, `catalog.py`)
-  take `--session <id or folder>`; `--run` is the old name, still accepted.
+  `work/`). Session commands (`spec.py`, `scratch.py`, `emit.py`, `stubtest.py`, `catalog.py`,
+  `catalog_save.py`) take `--session <id or folder>`; `--run` is the old name, still accepted.
 - A **run** is one execution of a published version:
   `<project>/workflows/<workflow-id>/runs/<run-id>/`, named `<workflow-id>/<run-id>`. Run commands
   (`deploy.py`, `pegasus_deploy.py`, `monitor.py`) take `--run <workflow-id>/<run-id>` (a run id or
@@ -90,6 +90,8 @@ read, and the next copy rewrites the file in this schema.
 | `spec`, `prior_spec`, `spec_is_seed` | approved WorkflowSpec; prior code-bearing spec for `[cached]` |
 | `enriched_spec`, `candidates`, `repairs` | MCA results and automatic repairs |
 | `mga`, `validation`, `history` | generation, emit and decision history. `validation` comes from the draft for a versioned run (`source` `draft`: the CWL validator, then each target's builder in memory, `faasr` and `pegasus`, each `{ok, error, problems}`; a refusing target does not fail validation, and Gate 4's "where it can run" uses these results). Runs from before phase 8 may still hold `bundle_dir` / `bundle_hash` (the old emit's bundle); nothing reads them, and a new stage entry clears them |
+| `catalog_answers` | Gate 5, written by `catalog_save.py set`: per step, the proposed or edited keywords (`keywords`, `by` `proposed` / `user`) and the answers about its name in the new catalog (`name`, `new_version`, `skip`). `code` is the hash of the code they are about: they no longer count when the step's code changes |
+| `catalog_functions` | written by `catalog_save.py save`: per step name, the function it is in the new catalog: `name` (differs from the step's if it was saved under another name), `version`, `code_hash`, `spec_hash` |
 | `enriched_basis`, `spec_basis`, `mga[n].basis`, `validation.spec_hash` | input hashes: what each result was built from, so a later stage can tell it is out of date |
 
 ## Files you write in `work/`
@@ -107,6 +109,10 @@ read, and the next copy rewrites the file in this schema.
 : a full WorkflowSpec: `{name, description, entry, folder, nodes: [{name, description, rank,
   inputs, outputs, dependencies}], edges, data_flow: [{from_node, to_node, file, format, folder}]}`.
   Node names must equal the candidate names exactly.
+
+`catalog-save.json`
+: for `catalog_save.py set` (Gate 5): `{keywords: {step: [word]}, user_keywords: {step: [word]},
+  answers: {step: "new_version" | "skip" | {name}}}`; every part is optional.
 
 Inputs/outputs are `{name, type, description}`; names are basenames; `{rank}` is the only
 placeholder.
