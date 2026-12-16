@@ -464,7 +464,9 @@ def test_the_mga_write_check_reads_the_new_folders(store, tmp_path):
     state = {"catalog_dir": str(store.root), "project_dir": str(tmp_path / "project")}
     before = scratch.manifest(session, "n", state)["catalog"]
     root = store.root.resolve()
-    assert str(root / "functions/compare/v1/main.py") in before and len(before) == 6
+    assert sorted(str(Path(p).relative_to(root)) for p in before) == [  # everything but the lock
+        ".curate-catalog", "functions/compare/function.json", "functions/compare/v1/main.py",
+        "functions/compare/v1/meta.json", "functions/compare/v1/spec.json"]
     store.get_function("compare"), store.function_names(), store.function_labels("compare")
     assert store.save_function(FN)["created"] is False  # takes the lock, writes nothing
     assert scratch.manifest(session, "n", state)["catalog"] == before

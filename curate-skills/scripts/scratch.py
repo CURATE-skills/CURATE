@@ -32,6 +32,7 @@ Prints JSON {"ok": ...}; exit 0 ok, 1 check failed, 2 bad input.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import hashlib
 import itertools
@@ -42,6 +43,7 @@ import shutil
 import sys
 from pathlib import Path
 
+import catalog_store
 import plain_contract as PC
 import step_images
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
@@ -614,15 +616,22 @@ def manifest(session: Path, node: str, state: dict) -> dict:
     out = {"run": {}, "catalog": {}, "project": {}, "truncated": False}
     for p in _walk(session.resolve(), {own, snaps}, {"__pycache__"}):
         out["run"][str(p)] = _sha(p)
-    cat = Path(state["catalog_dir"])
-    if cat.is_dir():
-        for p in _walk(cat.resolve(), set()):
+    cat = Path(state["catalog_dir"]).resolve()
+    # Another session may be saving to the catalog: its lock and its temp folder are not this function's
+    # doing, and a file can be gone (renamed into place) by the time it is read. Everything else counts.
+    tmp, lock = cat / catalog_store.TMP, cat / catalog_store.LOCK
+    for p in _walk(cat, {tmp}) if cat.is_dir() else []:
+        if p == lock:
+            continue
+        with contextlib.suppress(FileNotFoundError):
             out["catalog"][str(p)] = _sha(p)
     project = Path(state["project_dir"]).resolve()
-    for i, p in enumerate(_walk(project, set(), SKIP_DIRS)):
+    for i, p in enumerate(_walk(project, {tmp}, SKIP_DIRS)):  # the catalog may be inside the project
         if i >= PROJECT_FILE_CAP:
             out["truncated"] = True
             break
+        if p == lock:
+            continue
         try:
             st = p.stat()
             out["project"][str(p)] = [st.st_size, st.st_mtime_ns]

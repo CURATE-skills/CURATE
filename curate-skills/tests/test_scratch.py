@@ -3,9 +3,11 @@ from pathlib import Path
 
 import pytest
 
+import catalog
+import catalog_store
 import scratch
 from conftest import call, ok
-from curate_models import FunctionSpec, IOSpec, WorkflowSpec
+from curate_models import CatalogEntry, FunctionSpec, IOSpec, WorkflowSpec
 
 
 def state(run):
@@ -124,6 +126,77 @@ def test_verify_detects_catalog_writes(built, capsys):
     (cat / "evil.json").write_text("{}")
     code, out = call(scratch, ["verify-writes", "--session", str(run), "--node", "work"], capsys)
     assert code == 1 and out["violations"][0]["area"] == "catalog"
+
+
+@pytest.fixture(params=["older layout", "new layout"])
+def catalog_files(request, built):
+    """(the session, its catalog folder, a function's file in it) in each layout."""
+    run, _ = built
+    cat = Path(state(run)["catalog_dir"])
+    f = FunctionSpec(name="split", outputs=[IOSpec(name="a.txt")], code="def main(inputs, outputs, params): pass\n")
+    if request.param == "new layout":
+        catalog_store.Store(cat).save_function(f)
+        return run, cat, cat / "functions" / "split" / "v1" / "main.py"
+    e = CatalogEntry(function_spec=f)
+    catalog.Catalog(cat).save_function(e)
+    return run, cat, cat / "functions" / f"{e.id}.json"
+
+
+def verify(run, capsys, meanwhile):
+    """The violations of function "work" when `meanwhile` happens between the snapshot and the check."""
+    ok(scratch, ["snapshot", "--session", str(run), "--node", "work"], capsys)
+    meanwhile()
+    code, out = call(scratch, ["verify-writes", "--session", str(run), "--node", "work"], capsys)
+    assert code == (1 if out["violations"] else 0), out
+    return [(v["area"], v["change"], Path(v["path"]).name) for v in out["violations"]]
+
+
+def test_a_write_into_the_catalogs_functions_is_still_a_violation(catalog_files, capsys):
+    run, cat, f = catalog_files
+
+    def change():
+        f.chmod(0o644)
+        f.write_text("tampered")
+    assert verify(run, capsys, change) == [("catalog", "modified", f.name)]
+    assert verify(run, capsys, lambda: (cat / "functions" / "evil.py").write_text("x")) == [("catalog", "added", "evil.py")]
+    assert verify(run, capsys, f.unlink) == [("catalog", "removed", f.name)]
+
+
+@pytest.mark.parametrize("inside_project", [False, True])
+def test_another_sessions_lock_and_temp_folder_are_not_violations(catalog_files, capsys, inside_project):
+    run, cat, _ = catalog_files
+    if inside_project:
+        inner = Path(state(run)["project_dir"]) / "catalog"
+        cat.rename(inner)
+        s = state(run)
+        (run / "state.json").write_text(json.dumps({**s, "catalog_dir": str(inner)}))
+        cat = inner
+    (cat / catalog_store.LOCK).unlink(missing_ok=True)
+
+    def saving():
+        (cat / catalog_store.LOCK).touch()
+        (cat / catalog_store.TMP / "ab12").mkdir(parents=True)
+        (cat / catalog_store.TMP / "ab12" / "main.py").write_text("x")
+    assert verify(run, capsys, saving) == []
+    # only those two, only at the top of the catalog
+    (cat / "functions" / catalog_store.TMP).mkdir()
+    got = verify(run, capsys, lambda: (cat / "functions" / catalog_store.TMP / "x").write_text("x"))
+    assert ("catalog", "added", "x") in got
+
+
+def test_a_catalog_file_that_vanishes_while_it_is_read_does_not_crash(catalog_files, capsys, monkeypatch):
+    """Another session's temp file, listed and then renamed into place before it is hashed."""
+    run, cat, f = catalog_files
+    temp, real = f.with_name(f.name + ".tmp"), scratch._sha
+
+    def sha(p):
+        if p.name == temp.name:
+            p.unlink()
+        return real(p)
+    monkeypatch.setattr(scratch, "_sha", sha)
+    temp.write_text("x")
+    assert verify(run, capsys, lambda: temp.write_text("x")) == []  # gone in the snapshot and in the check
+    assert not temp.exists() and f.exists()
 
 
 def test_harvest_and_record(built, capsys):
