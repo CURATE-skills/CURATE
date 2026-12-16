@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from types import SimpleNamespace
 
 import plain_contract as PC
@@ -43,11 +44,19 @@ def _digest(version: int, data: bytes) -> str:
     return f"v{version}:sha256:{hashlib.sha256(data).hexdigest()}"
 
 
-def code_hash(code: str | bytes) -> str:
+def format_of(text) -> int | None:
+    """The format a stored hash was made with, or None if it is not a hash of this module."""
+    m = re.fullmatch(r"v([1-9][0-9]*):sha256:[0-9a-f]{64}", text) if isinstance(text, str) else None
+    return int(m.group(1)) if m else None
+
+
+def code_hash(code: str | bytes, version: int | None = None) -> str:
     """The hash of a function's code, byte for byte. Read the file as bytes, or without newline
-    translation: Path.read_text() turns "\\r\\n" into "\\n", which is other code here."""
+    translation: Path.read_text() turns "\\r\\n" into "\\n", which is other code here.
+    `version`: the format to use, to check a stored hash (default: the current one)."""
+    version = version or CODE_FORMAT
     data = code.encode("utf-8") if isinstance(code, str) else code
-    return _digest(CODE_FORMAT, f"curate-function-code/{CODE_FORMAT}\n".encode() + data)
+    return _digest(version, f"curate-function-code/{version}\n".encode() + data)
 
 
 def _get(obj, key: str, default):
@@ -83,8 +92,9 @@ def interface(function) -> dict:
             "packages": step_images.normalize(packages), "secrets": sorted(set(_names(function, "secrets")))}
 
 
-def spec_hash(function) -> str:
-    """The hash of a function's interface (a FunctionSpec or its dict)."""
-    data = {"format": f"curate-function-spec/{SPEC_FORMAT}", **interface(function)}
+def spec_hash(function, version: int | None = None) -> str:
+    """The hash of a function's interface (a FunctionSpec or its dict); `version` as in code_hash."""
+    version = version or SPEC_FORMAT
+    data = {"format": f"curate-function-spec/{version}", **interface(function)}
     blob = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return _digest(SPEC_FORMAT, blob.encode("ascii"))
+    return _digest(version, blob.encode("ascii"))
