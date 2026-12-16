@@ -1,10 +1,12 @@
 """scripts/catalog_store.py: the catalog's folders, versions, lock and atomic writes (step 13)."""
+import errno
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -416,6 +418,99 @@ def test_writers_saving_different_code_each_get_their_own_version(store, tmp_pat
     assert sorted(g["version"] for g in got) == [1, 2, 3, 4, 5, 6] and all(g["created"] for g in got)
     codes = {store.get_function("compare", v)["code"] for v in range(1, 7)}
     assert codes == {CODE + f"# {i}\n" for i in range(6)} and store.function_labels("compare")["latest"] == 6
+
+
+@pytest.fixture
+def holder(store):
+    """Another process that holds the catalog's lock, with a write in progress, until it reads a line."""
+    store.save_function(FN)
+    code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport catalog_store as CS\n"
+            "s = CS.Store(sys.argv[2])\nwith s.lock():\n    s._tmp().write_text('x')\n"
+            "    print('held', flush=True)\n    sys.stdin.readline()\n")
+    p = subprocess.Popen([sys.executable, "-c", code, str(PLUGIN / "scripts"), str(store.root)],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline() == "held\n"
+    yield p
+    p.kill()
+    p.wait()
+
+
+@pytest.mark.parametrize("timeout", [0, 0.2])
+def test_a_save_gives_up_when_the_lock_stays_held(store, holder, timeout):
+    before, start = tree(store.root), time.monotonic()
+    with pytest.raises(CS.CatalogBusy) as e:
+        CS.Store(store.root, lock_timeout=timeout).save_function(fn(code=CODE + "# 2\n"))
+    assert timeout <= time.monotonic() - start < timeout + 5
+    path = (store.root / CS.LOCK).resolve()
+    assert str(e.value) == (
+        f"the catalog is busy: waited {timeout} s for its lock, {path}, which another process holds. Nothing was saved. "
+        f"To see which process: lsof {path}  Try again when it is done, or set CURATE_LOCK_TIMEOUT to wait longer (seconds)")
+    assert tree(store.root) == before  # no version, no temp of ours, and the holder's temp untouched
+    holder.communicate("\n", timeout=30)
+    assert not (store.root / CS.TMP).exists() and store.function_versions("compare") == [1]
+
+
+@pytest.mark.skipif(not shutil.which("lsof"), reason="no lsof here")
+def test_the_command_in_the_message_names_the_holder(store, holder):
+    with pytest.raises(CS.CatalogBusy) as e:
+        CS.Store(store.root, lock_timeout=0).save_function(FN)
+    command = str(e.value).split("which process: ")[1].split("  Try again")[0]
+    out = subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+    assert [line.split()[1] for line in out.splitlines()[1:]] == [str(holder.pid)]
+
+
+@pytest.mark.parametrize("how", ["finishes", "is killed"])
+def test_a_waiting_save_goes_on_when_the_lock_is_released_in_time(store, holder, how):
+    with pytest.raises(CS.CatalogBusy):  # it is held now
+        CS.Store(store.root, lock_timeout=0).save_function(FN)
+
+    def release():
+        if how == "is killed":
+            return holder.kill()
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+    threading.Timer(0.1, release).start()
+    assert CS.Store(store.root, lock_timeout=2).save_function(fn(code=CODE + "# 2\n")) == \
+        {"name": "compare", "version": 2, "created": True}
+    assert not (store.root / CS.TMP).exists()
+
+
+def test_the_wait_is_30_s_or_the_environments(store, holder, monkeypatch):
+    monkeypatch.delenv("CURATE_LOCK_TIMEOUT", raising=False)
+    assert store._timeout() == 30
+    monkeypatch.setenv("CURATE_LOCK_TIMEOUT", "0.1")
+    with pytest.raises(CS.CatalogBusy, match=r"waited 0\.1 s"):
+        store.save_function(FN)
+    assert CS.Store(store.root, lock_timeout=5)._timeout() == 5  # the caller's goes first
+
+
+@pytest.mark.parametrize("value", ["soon", "-1", "inf", "nan"])
+def test_a_wait_that_is_not_a_number_of_seconds_is_refused(store, monkeypatch, value):
+    monkeypatch.setenv("CURATE_LOCK_TIMEOUT", value)
+    with pytest.raises(CS.StoreError, match="CURATE_LOCK_TIMEOUT.* must be a number of seconds"):
+        store.save_function(FN)
+    assert not store.root.exists()
+
+
+def test_reading_never_takes_the_lock(store, holder, monkeypatch):
+    def flock(*a):
+        raise AssertionError("a read took the lock")
+    monkeypatch.setattr(CS.fcntl, "flock", flock)
+    monkeypatch.setattr(CS.Store, "lock", flock)
+    store.check_format()
+    assert store.function_names() == ["compare"] and store.function_versions("compare") == [1]
+    assert store.latest_version("compare") == 1 and store.has_version("compare", 1)
+    assert store.function_labels("compare")["latest"] == 1 and store.get_function("compare")["code"] == CODE
+    assert len(store.read_all()[0]) == 1 and CS.old_entries(store.root)["total"] == 0
+
+
+def test_a_folder_that_cannot_be_locked_says_so(store, monkeypatch):
+    def no_locks(*a):
+        raise OSError(errno.ENOLCK, "No locks available")
+    monkeypatch.setattr(CS.fcntl, "flock", no_locks)
+    with pytest.raises(CS.StoreError, match="cannot be locked .*No locks available.*nothing was saved"):
+        store.save_function(FN)
+    assert store.function_names() == []
 
 
 # ── the marker, and the older layout in the same folder ──────────────────────

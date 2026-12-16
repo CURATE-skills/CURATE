@@ -22,7 +22,8 @@ Files of the older layout in the same folder (functions/<uuid>.json, workflows/*
 reservations.json, .backup-*) are neither read nor changed; old_entries() counts them.
 
 Writing: one writer at a time, by fcntl.flock as in runstate.run_lock: the system drops it when the
-process ends, however it ends, so no lock is ever left behind. A version is built in .tmp/ and
+process ends, however it ends, so no lock is ever left behind. A writer waits 30 seconds for it
+($CURATE_LOCK_TIMEOUT, or Store(root, lock_timeout=...)), then gives up with CatalogBusy. A version is built in .tmp/ and
 renamed into place, so it is there completely or not at all; what a killed process leaves in .tmp/
 is removed by the next writer. Files of a version are read-only, folders are not (rm -rf works).
 Reading takes no lock and creates nothing.
@@ -35,10 +36,13 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
+import shlex
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -48,6 +52,8 @@ import ids
 FORMAT = 2  # the older layout, which has no marker, counts as 1
 MARKER = ".curate-catalog"
 LOCK = ".curate-catalog.lock"
+LOCK_TIMEOUT = 30.0  # seconds; a save itself takes well under one
+LOCK_TIMEOUT_ENV = "CURATE_LOCK_TIMEOUT"
 TMP = ".tmp"
 NAME = re.compile(r"[a-z0-9_]+")
 VERSION_DIR = re.compile(r"v([1-9][0-9]*)")
@@ -59,6 +65,10 @@ class StoreError(Exception):
 
 class VersionExists(StoreError):
     pass
+
+
+class CatalogBusy(StoreError):
+    """Another process kept the catalog's lock for the whole wait. Nothing was written."""
 
 
 class DamagedVersion(StoreError):
@@ -137,8 +147,9 @@ def _spec_differs(name: str, spec: dict, meta: dict, version: int) -> bool:
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, lock_timeout: float | None = None):
         self.root = Path(root)
+        self.lock_timeout = lock_timeout  # seconds, 0: try once; None: the environment's, else LOCK_TIMEOUT
         self._writing = False
 
     # ── the folder ──
@@ -149,14 +160,45 @@ class Store:
         if marker.exists() and (found := _read_json(marker).get("format")) != FORMAT:
             raise StoreError(f"{self.root} is a catalog of format {found!r}; this version of CURATE reads format {FORMAT}")
 
+    def _timeout(self) -> float:
+        value = self.lock_timeout if self.lock_timeout is not None else os.environ.get(LOCK_TIMEOUT_ENV) or LOCK_TIMEOUT
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = -1
+        if not (math.isfinite(seconds) and seconds >= 0):
+            raise StoreError(f"the wait for the catalog's lock ({LOCK_TIMEOUT_ENV}) must be a number of seconds, "
+                             f"0 or more, not {value!r}")
+        return seconds
+
+    def _wait_for_lock(self, fh, timeout: float) -> None:
+        """flock has no time limit of its own, so ask without blocking until it is free or time is up."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                left = deadline - time.monotonic()
+            except OSError as e:
+                raise StoreError(f"the catalog {self.root} cannot be locked ({e}); nothing was saved") from e
+            if left <= 0:
+                path = (self.root / LOCK).resolve()
+                raise CatalogBusy(
+                    f"the catalog is busy: waited {timeout:g} s for its lock, {path}, which another process holds. "
+                    f"Nothing was saved. To see which process: lsof {shlex.quote(str(path))}  Try again when it is done, "
+                    f"or set {LOCK_TIMEOUT_ENV} to wait longer (seconds)")
+            time.sleep(min(0.05, left))
+
     @contextlib.contextmanager
     def lock(self):
-        """The catalog, for writing: created if needed, other writers kept out, leftovers removed."""
+        """The catalog, for writing: created if needed, other writers kept out, leftovers removed.
+        CatalogBusy if another writer does not finish in time."""
         if self._writing:
             raise StoreError("this store already holds the catalog's lock")
+        timeout = self._timeout()
         self.root.mkdir(parents=True, exist_ok=True)
         with open(self.root / LOCK, "a") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)  # released when fh closes, or the process ends
+            self._wait_for_lock(fh, timeout)  # released when fh closes, or the process ends
             self._writing = True
             try:
                 self.check_format()
