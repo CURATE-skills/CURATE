@@ -1,0 +1,237 @@
+{
+  "approved_at": "2026-12-01T22:19:13",
+  "content_hash": "sha256:be80464121da0c0c7366043b72ab9c8d5a08ec30b9cc9aa6487079bd74da3520",
+  "schema": 1,
+  "session": "20261201-220711-3aad",
+  "spec": {
+    "assumptions": [
+      "\"M reducers ... their respective word\" with a vocabulary of any size -> shuffle assigns the sorted distinct words round-robin to the M reducer partitions (word j -> partition (j mod M) + 1); with exactly M words each reducer gets one word, with more each gets several, with fewer some get an empty partition",
+      "\"split partitions the input text into N batches\" -> N contiguous batches of whole words, sizes differ by at most one (earlier batches larger)",
+      "\"distributed evenly\" when W is not divisible by the vocabulary size -> counts differ by at most one, the first words get the extra occurrence (W = 5000, 5 words: exactly 1000 each)",
+      "\"shuffled randomly\" -> unseeded by default, so each run's text order differs; an optional seed parameter makes it reproducible (final totals are the same either way)",
+      "word tokens -> split on whitespace, case-sensitive, no punctuation stripping",
+      "N and M -> parameters of split (N) and shuffle (M) that must match the map (3) and reduce (5) rank counts"
+    ],
+    "compute_target": "GH",
+    "data_flow": [
+      {
+        "file": "input_text.txt",
+        "folder": "mapreduce_wordcount",
+        "format": "txt",
+        "from_node": "generate_text",
+        "to_node": "split"
+      },
+      {
+        "file": "text_chunk_{rank}.txt",
+        "folder": "mapreduce_wordcount",
+        "format": "txt",
+        "from_node": "split",
+        "to_node": "map"
+      },
+      {
+        "file": "word_counts_{rank}.json",
+        "folder": "mapreduce_wordcount",
+        "format": "json",
+        "from_node": "map",
+        "to_node": "shuffle"
+      },
+      {
+        "file": "word_partition_{rank}.json",
+        "folder": "mapreduce_wordcount",
+        "format": "json",
+        "from_node": "shuffle",
+        "to_node": "reduce"
+      }
+    ],
+    "data_store": "S3",
+    "description": "MapReduce word count: generate a W-word text, split it into N batches, count words in N parallel maps, shuffle (flatten) the map results by word, and count each word's total in M parallel reducers.",
+    "edges": [
+      {
+        "condition": null,
+        "from_node": "generate_text",
+        "to_node": "split"
+      },
+      {
+        "condition": null,
+        "from_node": "split",
+        "to_node": "map"
+      },
+      {
+        "condition": null,
+        "from_node": "map",
+        "to_node": "shuffle"
+      },
+      {
+        "condition": null,
+        "from_node": "shuffle",
+        "to_node": "reduce"
+      }
+    ],
+    "entry": "generate_text",
+    "folder": "mapreduce_wordcount",
+    "name": "mapreduce_wordcount",
+    "nodes": [
+      {
+        "catalog_id": null,
+        "code": "\"\"\"generate_text: create the W-word input text for the MapReduce word count.\n\nDataset generation (the only vocabulary-specific step): W words drawn evenly from the\nvocabulary [cat, dog, bird, horse, pig], shuffled randomly, written as a single line of\nUTF-8 text with words separated by single spaces.\n\"\"\"\n\nimport random\n\nDEFAULT_W = 5000\nDEFAULT_VOCABULARY = [\"cat\", \"dog\", \"bird\", \"horse\", \"pig\"]\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    params = params or {}\n    total_words = int(params.get(\"W\", DEFAULT_W))\n    vocabulary = list(params.get(\"vocabulary\", DEFAULT_VOCABULARY))\n    seed = params.get(\"seed\")  # None by default: a different order every run\n\n    if total_words <= 0:\n        raise ValueError(f\"W must be a positive integer, got {total_words}\")\n    if not vocabulary:\n        raise ValueError(\"vocabulary must contain at least one word\")\n    if len(set(vocabulary)) != len(vocabulary):\n        raise ValueError(f\"vocabulary contains duplicate words: {vocabulary}\")\n    for word in vocabulary:\n        if not word or any(ch.isspace() for ch in word):\n            raise ValueError(f\"vocabulary word must be non-empty without whitespace: {word!r}\")\n\n    base, remainder = divmod(total_words, len(vocabulary))\n    words = []\n    counts = {}\n    for i, word in enumerate(vocabulary):\n        n = base + (1 if i < remainder else 0)\n        counts[word] = n\n        words.extend([word] * n)\n\n    rng = random.Random(seed)\n    rng.shuffle(words)\n\n    out_path = outputs[\"output1\"]\n    with open(out_path, \"w\", encoding=\"utf-8\") as fh:\n        fh.write(\" \".join(words))\n\n    print(f\"generate_text: wrote {len(words)} words ({len(vocabulary)} distinct) to {out_path}\")\n    print(f\"generate_text: counts {counts}, seed={seed}\")\n",
+        "dependencies": [],
+        "description": "Dataset generation (the only step allowed to be vocabulary-specific): create the input text of W = 5000 words using the vocabulary [cat, dog, bird, horse, pig], each distributed evenly and shuffled randomly (M = 5 different words, 1000 occurrences each). Take W and the vocabulary as parameters with these defaults; when W is not divisible by the vocabulary size, distribute the remainder one extra occurrence each to the first words so the counts differ by at most one. Shuffle the word list randomly (an optional seed parameter makes it reproducible; no seed by default, so each run gets a different order) and write it as a plain UTF-8 text file of words separated by single spaces. Entry point of the workflow; it has no inputs.",
+        "inputs": [],
+        "name": "generate_text",
+        "origin_kind": null,
+        "origin_name": null,
+        "outputs": [
+          {
+            "description": "W space-separated words, each vocabulary word equally often, in random order",
+            "kind": "file",
+            "name": "input_text.txt",
+            "read": null,
+            "type": "txt"
+          }
+        ],
+        "rank": 1,
+        "secrets": [],
+        "source": "new",
+        "tests": null,
+        "user_model_mode": null
+      },
+      {
+        "catalog_id": null,
+        "code": "\"\"\"split: partition the input text into N contiguous, near-equal word batches.\n\nN is the number of output paths (one per map instance). Batch sizes differ by at\nmost one; earlier batches take the extra words. Words are never split.\n\"\"\"\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    in_path = inputs[\"input1\"]\n    out_paths = outputs[\"output1\"]\n    if isinstance(out_paths, str):\n        out_paths = [out_paths]\n    n = len(out_paths)\n    if n < 1:\n        raise ValueError(\"output1 holds no chunk paths; cannot split into 0 batches\")\n\n    with open(in_path, \"r\", encoding=\"utf-8\") as f:\n        words = f.read().split()\n\n    if not words:\n        raise ValueError(f\"input text {in_path} contains no words\")\n\n    total = len(words)\n    base, extra = divmod(total, n)\n    print(f\"split: {total} words into {n} batches (base {base}, {extra} with one extra)\")\n\n    start = 0\n    for i, path in enumerate(out_paths):\n        size = base + (1 if i < extra else 0)\n        chunk = words[start:start + size]\n        start += size\n        with open(path, \"w\", encoding=\"utf-8\") as f:\n            f.write(\" \".join(chunk))\n            if chunk:\n                f.write(\"\\n\")\n        print(f\"split: chunk {i + 1} -> {len(chunk)} words\")\n\n    if start != total:\n        raise RuntimeError(f\"split wrote {start} words but input has {total}\")\n",
+        "dependencies": [],
+        "description": "The split function partitions the input text into N batches (N = 3, the number of mapping functions), one text chunk per map instance. Must work for any text, vocabulary size and word frequency. Read the generated text, split it on whitespace into words, and partition the word sequence into N contiguous batches of near-equal size (sizes differ by at most one, earlier batches take the extra words; never split a word). Write one text chunk per map instance (space-separated words), numbered by rank 1..N, so map instance i reads chunk i. N is a parameter (default 3) that must equal the map step's rank count. If there are fewer words than N, the extra chunks are empty files. Raise if the input text has no words.",
+        "inputs": [
+          {
+            "description": "the generated text",
+            "kind": "file",
+            "name": "input_text.txt",
+            "read": null,
+            "type": "txt"
+          }
+        ],
+        "name": "split",
+        "origin_kind": null,
+        "origin_name": null,
+        "outputs": [
+          {
+            "description": "batch i of the text, for map instance i (i = 1..N)",
+            "kind": "file",
+            "name": "text_chunk_{rank}.txt",
+            "read": null,
+            "type": "txt"
+          }
+        ],
+        "rank": 1,
+        "secrets": [],
+        "source": "new",
+        "tests": null,
+        "user_model_mode": null
+      },
+      {
+        "catalog_id": null,
+        "code": "\"\"\"map: count how often each word occurs in this rank's text chunk (Y_i).\n\nSplits the chunk on whitespace, counts every distinct exact (case-sensitive)\ntoken, and writes a JSON object word -> count with sorted keys. Works for any\nvocabulary; an empty chunk yields an empty object.\n\"\"\"\n\nimport json\nfrom collections import Counter\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    rank = params.get(\"rank\")\n    max_rank = params.get(\"max_rank\")\n    in_path = inputs[\"input1\"]\n    out_path = outputs[\"output1\"]\n\n    with open(in_path, \"r\", encoding=\"utf-8\") as f:\n        words = f.read().split()\n\n    counts = Counter(words)\n    result = {word: counts[word] for word in sorted(counts)}\n\n    with open(out_path, \"w\", encoding=\"utf-8\") as f:\n        json.dump(result, f, indent=2, sort_keys=True)\n        f.write(\"\\n\")\n\n    print(\n        f\"map rank {rank}/{max_rank}: {len(words)} words, \"\n        f\"{len(result)} distinct -> {result}\"\n    )\n",
+        "dependencies": [],
+        "description": "N parallel map functions (N = 3) count how often each word occurs in their text chunk, producing a per-chunk word-count result Y_i. Generalizable to vocabularies of any size and frequency (no hard-coded words). Each instance reads its assigned text chunk (selected by its rank), splits on whitespace, counts occurrences of every distinct word (case-sensitive, exact tokens), and writes its partial result Y_i as a JSON object mapping word -> count (keys sorted). An empty chunk yields an empty object.",
+        "inputs": [
+          {
+            "description": "this instance's text chunk",
+            "kind": "file",
+            "name": "text_chunk_{rank}.txt",
+            "read": null,
+            "type": "txt"
+          }
+        ],
+        "name": "map",
+        "origin_kind": null,
+        "origin_name": null,
+        "outputs": [
+          {
+            "description": "Y_i: word -> count within chunk i",
+            "kind": "file",
+            "name": "word_counts_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "rank": 3,
+        "secrets": [],
+        "source": "new",
+        "tests": null,
+        "user_model_mode": null
+      },
+      {
+        "catalog_id": null,
+        "code": "\"\"\"shuffle: flatten the map partials Y_1..Y_N into one partition per reducer.\n\nCollects the distinct words across all map partials, sorts them, and assigns\nword j (0-based, sorted order) to partition (j mod M) + 1, where M is the\nnumber of output paths (the reduce step's rank count). Each partition is a\nJSON object word -> list of per-chunk counts (one entry per partial in which\nthe word appears, in partial order). Partitions with no word are written as\nempty objects. Works for any vocabulary size.\n\"\"\"\n\nimport json\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    in_paths = inputs[\"input1\"]\n    if isinstance(in_paths, str):\n        in_paths = [in_paths]\n    out_paths = outputs[\"output1\"]\n    if isinstance(out_paths, str):\n        out_paths = [out_paths]\n\n    if not in_paths:\n        raise ValueError(\"shuffle: input1 (map partials word_counts) holds no files\")\n    if not out_paths:\n        raise ValueError(\"shuffle: output1 (word partitions) holds no paths\")\n\n    partials = []\n    for path in in_paths:\n        with open(path, \"r\", encoding=\"utf-8\") as f:\n            data = json.load(f)\n        if not isinstance(data, dict):\n            raise ValueError(f\"shuffle: map partial {path} is not a JSON object\")\n        for word, count in data.items():\n            if isinstance(count, bool) or not isinstance(count, int):\n                raise ValueError(\n                    f\"shuffle: map partial {path} has non-integer count {count!r} for {word!r}\"\n                )\n        partials.append(data)\n        print(f\"shuffle: read partial {path} with {len(data)} distinct words\")\n\n    words = sorted({w for p in partials for w in p})\n    if not words:\n        raise ValueError(\n            f\"shuffle: none of the {len(in_paths)} map partials in input1 contains any word\"\n        )\n\n    m = len(out_paths)\n    partitions = [dict() for _ in range(m)]\n    for j, word in enumerate(words):\n        part = j % m\n        partitions[part][word] = [p[word] for p in partials if word in p]\n        print(f\"shuffle: word {word!r} -> partition {part + 1}\")\n\n    for i, (path, part) in enumerate(zip(out_paths, partitions), start=1):\n        with open(path, \"w\", encoding=\"utf-8\") as f:\n            json.dump(part, f, indent=2, sort_keys=True)\n            f.write(\"\\n\")\n        print(f\"shuffle: partition {i}/{m}: {part}\")\n\n    if len(words) < m:\n        print(f\"shuffle: {m - len(words)} partition(s) received no word (written empty)\")\n",
+        "dependencies": [],
+        "description": "Shuffle flattens the resulting array Y_i of map outputs: it regroups the N per-chunk counts by word into one partition per distinct word (M partitions, M = 5 here), so that the reducers do not rely on the array Y_i itself but each gets its own word's counts, enabling the desired level of parallelism in reduce. Must derive the set of words from the map outputs, generalizable to any vocabulary size. Runs once after all N map instances finish; reads all N partial results (the fixed list of every copy). Collect the distinct words across all partials and sort them; assign them to M partitions numbered by rank 1..M (M is a parameter, default 5, that must equal the reduce step's rank count): word j (0-based, sorted order) goes to partition (j mod M) + 1, so with M distinct words each partition holds exactly one word, and with more words than M no word is dropped. Each partition is a JSON object mapping each of its words to the list of its per-chunk counts (one entry per map partial in which the word appears, in partial order). Partitions that receive no word are written as empty objects. Raise if no partial result contains any word. Log the word -> partition assignment.",
+        "inputs": [
+          {
+            "description": "all N map partials Y_1..Y_N",
+            "kind": "file",
+            "name": "word_counts_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "name": "shuffle",
+        "origin_kind": null,
+        "origin_name": null,
+        "outputs": [
+          {
+            "description": "partition j: word -> list of per-chunk counts, for reducer j (j = 1..M)",
+            "kind": "file",
+            "name": "word_partition_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "rank": 1,
+        "secrets": [],
+        "source": "new",
+        "tests": null,
+        "user_model_mode": null
+      },
+      {
+        "catalog_id": null,
+        "code": "\"\"\"reduce: sum the per-chunk counts of each word in this reducer's partition.\n\nInput is a JSON object word -> list of per-chunk integer counts (written by\nshuffle). Output Z_i is a JSON object word -> total count. An empty partition\n(a valid shuffle result when there are fewer words than reducers) yields an\nempty object. Works for any vocabulary size and frequency.\n\"\"\"\n\nimport json\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    rank = params.get(\"rank\")\n    max_rank = params.get(\"max_rank\")\n    in_path = inputs[\"input1\"]\n    out_path = outputs[\"output1\"]\n\n    with open(in_path, \"r\", encoding=\"utf-8\") as f:\n        partition = json.load(f)\n    if not isinstance(partition, dict):\n        raise ValueError(f\"reduce (rank {rank}/{max_rank}): partition {in_path} is not a JSON object\")\n\n    totals = {}\n    for word, counts in partition.items():\n        if not isinstance(counts, list):\n            raise ValueError(\n                f\"reduce (rank {rank}/{max_rank}): counts for {word!r} is not a list: {counts!r}\"\n            )\n        for c in counts:\n            if isinstance(c, bool) or not isinstance(c, int):\n                raise ValueError(\n                    f\"reduce (rank {rank}/{max_rank}): non-integer count {c!r} for {word!r}\"\n                )\n        totals[word] = sum(counts)\n        print(f\"reduce (rank {rank}/{max_rank}): {word!r} = {' + '.join(map(str, counts)) or '0'} = {totals[word]}\")\n\n    if not totals:\n        print(f\"reduce (rank {rank}/{max_rank}): partition is empty; writing empty result\")\n\n    with open(out_path, \"w\", encoding=\"utf-8\") as f:\n        json.dump(totals, f, indent=2, sort_keys=True)\n        f.write(\"\\n\")\n    print(f\"reduce (rank {rank}/{max_rank}): wrote {len(totals)} word total(s)\")\n",
+        "dependencies": [],
+        "description": "M reducers (M = 5) count the total occurrences of their respective word in parallel, yielding Z_i (the total count for word i). Each reducer handles one word partition from shuffle; generalizable to any vocabulary and frequency. Each instance reads its assigned partition (selected by its rank), sums the list of per-chunk counts for each word in it, and writes Z_i as a JSON object mapping word -> total count. An empty partition yields an empty object.",
+        "inputs": [
+          {
+            "description": "this reducer's word partition",
+            "kind": "file",
+            "name": "word_partition_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "name": "reduce",
+        "origin_kind": null,
+        "origin_name": null,
+        "outputs": [
+          {
+            "description": "Z_i: word -> total count over all chunks",
+            "kind": "file",
+            "name": "word_total_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "rank": 5,
+        "secrets": [],
+        "source": "new",
+        "tests": null,
+        "user_model_mode": null
+      }
+    ],
+    "presentation_assumptions": [
+      "input text -> one line of single-space-separated words (input_text.txt); chunks likewise (text_chunk_{rank}.txt)",
+      "Y_i, partitions and Z_i -> JSON objects with sorted keys (word_counts_{rank}.json, word_partition_{rank}.json, word_total_{rank}.json)",
+      "S3 folder -> mapreduce_wordcount"
+    ],
+    "resolved_on": "2026-12-01"
+  },
+  "spec_sha256": "3f8e0d24f99d785bdd323af304999a0407b2b96a484270634ed10dd3a01413dc",
+  "workflow_id": "mapreduce-wordcount-v1",
+  "workflow_name": "mapreduce-wordcount"
+}

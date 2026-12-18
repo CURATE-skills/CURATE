@@ -1,0 +1,22 @@
+{
+  "workflow_id": "mapreduce-wordcount-v1",
+  "version_hash": "ac4d6780494aa6982a502fbbcafb2a28b6308d2f9a2049b404d572ca652307d2",
+  "session": "20261201-220711-3aad",
+  "mga": {
+    "generate_text": {
+      "status": "passed"
+    },
+    "split": {
+      "status": "passed"
+    },
+    "map": {
+      "status": "passed"
+    },
+    "shuffle": {
+      "status": "passed"
+    },
+    "reduce": {
+      "status": "passed"
+    }
+  }
+}

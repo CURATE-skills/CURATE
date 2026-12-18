@@ -6,8 +6,14 @@
   <catalog>/functions/<name>/function.json  labels: name, description, keywords, latest (editable)
   <catalog>/functions/<name>/v<N>/main.py   the code, byte for byte
                                  spec.json  inputs, outputs, params, secrets, what it does
-                                 meta.json  packages, spec and code hash, created, from which workflow
-  <catalog>/workflows/<name>/v<N>/          a workflow version (only its paths and publish() so far)
+                                 meta.json  packages, spec and code hash, created, from which workflow,
+                                            derived_from (name@v<N>, if it came from another catalog version)
+  <catalog>/workflows/<name>/workflow.json  labels: name, description, created, latest (editable)
+  <catalog>/workflows/<name>/v<N>/workflow.yml, inputs.yml   the published version's files, byte for byte
+                                 approved.json  what Gate 4 approved, without the functions' code, and
+                                                stored_from (project, session, when)
+                                 uses.json  {"format": 1, "steps": [...]}: the function version each step uses
+                                            (catalog_workflow.py; it rebuilds the version from these)
 
 The folders are the source of truth: a version exists when its v<N> folder does, and the latest one is
 the highest number ("latest" in function.json is a copy, put right by the next save). A function's
@@ -28,8 +34,12 @@ renamed into place, so it is there completely or not at all; what a killed proce
 is removed by the next writer. Files of a version are read-only, folders are not (rm -rf works).
 Reading takes no lock and creates nothing.
 
-Used by Gate 5 (catalog_save.py) and the reuse stage (catalog_reuse.py). catalog.py still writes and reads
-the older layout for its own commands and for workflows, until those move here.
+A workflow version holds no code: each step names a function version with its two hashes, which must
+still be that version's when the workflow is saved. A workflow version is never overwritten either: one
+with the same files and code is "already there", any other is refused (VersionExists).
+
+Used by Gate 5 (catalog_save.py, catalog_workflow.py) and the reuse stage (catalog_reuse.py). catalog.py
+still writes and reads the older layout for its own commands, until it is removed.
 Standard library only.
 """
 from __future__ import annotations
@@ -81,6 +91,10 @@ class CatalogBusy(CatalogUnavailable):
     """Another process kept the catalog's lock for the whole wait. Nothing was written."""
 
 
+class LinkProblem(StoreError):
+    """A function version a workflow uses is missing, damaged or not the one it recorded."""
+
+
 class DamagedVersion(StoreError):
     """A version that is not what was saved, or cannot be read."""
 
@@ -101,6 +115,10 @@ def old_entries(root) -> dict:
          "versions": sum(p.is_dir() for p in root.glob("versions/*")),
          "reservations": int((root / "reservations.json").is_file())}
     return {**n, "total": sum(n.values())}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _json_bytes(data: dict) -> bytes:
@@ -371,12 +389,13 @@ class Store:
         return f"{self.versions_in(folder)} {hashlib.sha256(text).hexdigest()}"
 
     def save_function(self, function, workflow: str = "", keywords: list[str] | None = None,
-                      relabel: bool = False, expect: str | None = None) -> dict:
+                      relabel: bool = False, expect: str | None = None, derived_from: str | None = None) -> dict:
         """Save a FunctionSpec (or its dict) with its code: {"name", "version", "created"}. The same code
         and interface as an existing version: that version, and nothing is created. Otherwise the next
         version. `workflow`: where it came from. `keywords`: used by the function's first save only.
         `relabel`: also give an existing function these keywords (None: as they are) and this description
         (next_labels). `expect`: what seen() gave; ChangedMeanwhile if that is no longer so.
+        `derived_from`: the catalog version it came from (name@v<N>), kept in a new version's meta.json.
         A damaged version is refused only when it is the one to reuse."""
         if not isinstance(function, dict):
             function = function.model_dump()
@@ -400,8 +419,8 @@ class Store:
                     "main.py": code.encode("utf-8"), "spec.json": _json_bytes(_spec_json(function)),
                     "meta.json": _json_bytes({
                         "packages": function_hash.interface(function)["packages"], "spec_hash": spec_hash,
-                        "code_hash": code_hash, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        "workflow": workflow})})
+                        "code_hash": code_hash, "created": _now(), "workflow": workflow,
+                        **({"derived_from": derived_from} if derived_from else {})})})
             before, after = self.next_labels(name, version, function.get("description") if relabel else None,
                                              keywords, relabel)
             if after != before:
@@ -455,3 +474,133 @@ class Store:
             return _read_json(self.function_dir(name) / f"v{version}" / "spec.json").get("description")
         except StoreError:
             return None
+
+    # ── workflows ──
+
+    def workflow_names(self) -> list[str]:
+        self.check_format()
+        parent = self.root / "workflows"
+        return sorted(p.name for p in (parent.iterdir() if parent.is_dir() else [])
+                      if ids.NAME.match(p.name) and self.versions_in(p))
+
+    def workflow_versions(self, name: str) -> list[int]:
+        self.check_format()
+        return self.versions_in(self.workflow_dir(name))
+
+    def workflow_labels(self, name: str) -> dict:
+        """workflow.json, with "latest" from the folders."""
+        have = self.workflow_versions(name)
+        if not have:
+            raise StoreError(f"the catalog has no workflow {name}")
+        path = self.workflow_dir(name) / "workflow.json"
+        labels = _read_json(path) if path.exists() else {"name": name, "description": self._workflow_described(name, max(have)) or ""}
+        return {**labels, "latest": max(have)}
+
+    def get_workflow(self, name: str, version: int) -> dict:
+        """{"name", "version", "files": {name: bytes}, "uses", "approved"} of a workflow version, as stored
+        (its functions are checked when it is rebuilt: catalog_workflow.rebuild). DamagedVersion if a file is
+        missing or cannot be read."""
+        if version not in self.workflow_versions(name):
+            raise StoreError(f"the catalog has no workflow {name} v{version}")
+        folder = self.workflow_dir(name) / f"v{version}"
+        try:
+            files = {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()}
+            missing = [f for f in WORKFLOW_FILES if f not in files]
+            if missing:
+                raise StoreError(f"{', '.join(missing)} missing")
+            uses, approved = json.loads(files["uses.json"]), json.loads(files["approved.json"])
+        except (OSError, ValueError, StoreError) as e:
+            raise DamagedVersion(f"workflow {name} v{version} cannot be used: {e} ({folder})") from e
+        return {"name": name, "version": version, "files": files, "uses": uses, "approved": approved}
+
+    def check_uses(self, steps: list[dict]) -> None:
+        """Each step's function version must be there, undamaged, with the hashes the step recorded.
+        LinkProblem otherwise."""
+        for u in steps:
+            label = f"{u.get('name')}@v{u.get('version')}"
+            try:
+                got = self.get_function(u["name"], u["version"])
+            except DamagedVersion as e:
+                raise LinkProblem(f"step {u.get('step')}: {e}") from e
+            except StoreError as e:
+                raise LinkProblem(f"step {u.get('step')}: function {label} is no longer in the catalog") from e
+            if (got["meta"].get("code_hash"), got["meta"].get("spec_hash")) != (u.get("code_hash"), u.get("spec_hash")):
+                raise LinkProblem(f"step {u.get('step')}: function {label} in the catalog is not the one this "
+                                  "workflow uses (its code or interface hash differs)")
+
+    def save_workflow(self, name: str, version: int, files: dict[str, bytes], expect: str | None = None) -> dict:
+        """Save a workflow version: `files` are WORKFLOW_FILES (inputs.yml optional). Its uses.json steps are
+        checked first (check_uses). The same version already there with the same workflow.yml, inputs.yml and
+        code: that one, nothing is written ("created": False, "stored_from" of the one there). Another one:
+        VersionExists, naming where it came from. `expect`: what seen_workflow() gave; ChangedMeanwhile if
+        that is no longer so. workflow.json follows (workflow_labels)."""
+        uses = json.loads(files["uses.json"])
+        with self.lock():
+            folder = self.workflow_dir(name)
+            if expect is not None and self.seen_workflow(name) != expect:
+                raise ChangedMeanwhile(f"workflow {name} was changed in the catalog meanwhile")
+            self.check_uses(uses["steps"])
+            if (folder / "workflow.json").exists():
+                _read_json(folder / "workflow.json")  # unreadable: say so before anything is written
+            dest = folder / f"v{version}"
+            there = self.versions_in(folder)
+            created = version not in there
+            if created:
+                self.publish(dest, files)
+                there.append(version)
+            else:
+                old = self.get_workflow(name, version)
+                if not same_workflow(old["files"], files):
+                    raise VersionExists(f"{name} v{version} is already in the catalog {where_from(old['approved'])}, "
+                                        "with other content; a version is never overwritten")
+            before, after = self.next_workflow_labels(name, there)
+            if after != before:
+                self._replace(folder / "workflow.json", after)
+        return {"name": name, "version": version, "created": created,
+                **({} if created else {"stored_from": old["approved"].get("stored_from")})}
+
+    def seen_workflow(self, name: str) -> str:
+        folder = self.workflow_dir(name)
+        labels = folder / "workflow.json"
+        return f"{self.versions_in(folder)} {hashlib.sha256(labels.read_bytes() if labels.exists() else b'').hexdigest()}"
+
+    def next_workflow_labels(self, name: str, have: list[int]) -> tuple[dict | None, dict]:
+        """workflow.json as it is (None: none) and as it should be with the versions `have`: "latest" follows
+        the folders, and the description the latest version's unless it was edited by hand (it is not the
+        description of the version that was latest when it was written). "created" stays."""
+        path, latest = self.workflow_dir(name) / "workflow.json", max(have)
+        described = self._workflow_described(name, latest) or ""
+        if not path.exists():
+            return None, {"name": name, "description": described, "created": _now(), "latest": latest}
+        before = _read_json(path)
+        after = {**before, "latest": latest}
+        was = before.get("latest")
+        if was != latest and was in have and before.get("description") == self._workflow_described(name, was):
+            after["description"] = described or before.get("description", "")
+        return before, after
+
+    def _workflow_described(self, name: str, version: int) -> str | None:
+        try:
+            spec = _read_json(self.workflow_dir(name) / f"v{version}" / "approved.json").get("spec") or {}
+        except StoreError:
+            return None
+        return spec.get("description")
+
+
+WORKFLOW_FILES = ("workflow.yml", "approved.json", "uses.json")  # and inputs.yml, if the version has one
+
+
+def same_workflow(a: dict[str, bytes], b: dict[str, bytes]) -> bool:
+    """The same version: the same workflow.yml and inputs.yml, and each step the same code (so the same
+    version hash); approved.json may differ in when, where and by which session it was approved."""
+    def code(files):
+        return [(u.get("step"), u.get("kind"), u.get("code_hash")) for u in json.loads(files["uses.json"]).get("steps") or []]
+    return all(a.get(f) == b.get(f) for f in ("workflow.yml", "inputs.yml")) and code(a) == code(b)
+
+
+def where_from(approved: dict) -> str:
+    src = approved.get("stored_from") or {}
+    parts = [f"from {src['project']}" if src.get("project") else "from an unknown project",
+             *([f"session {src['session']}"] if src.get("session") else []),
+             *([f"saved {src['saved_at']}"] if src.get("saved_at") else [])]
+    return f"({', '.join(parts)})"

@@ -1,17 +1,18 @@
 # /// script
 # requires-python = "==3.13.*"
-# dependencies = ["pydantic==2.11.7", "rank-bm25==0.2.2", "cwl-utils==0.47", "pyyaml==6.0.2"]
+# dependencies = ["pydantic==2.11.7", "rank-bm25==0.2.2", "cwl-utils==0.47", "pyyaml==6.0.2", "pegasus-wms.api==5.1.3"]
 # ///
-"""Gate 5: save a session's functions to the new catalog (catalog_store.py; step 13).
+"""Gate 5: save a session's functions, and its workflow, to the new catalog (catalog_store.py; step 13).
 
-The layout reuse reads (catalog_reuse.py). `catalog.py save-functions` still writes the older layout
-beside it, for the older catalog commands, until that layout is removed. Functions only: a workflow is
-not saved here yet.
+The layout reuse reads (catalog_reuse.py). `catalog.py save-functions` and `save-workflow` still write the
+older layout beside it, for the older catalog commands, until that layout is removed.
 
 Usage (prints JSON {"ok": ...}; exit 0 ok, 1 needs attention, 2 bad input):
   catalog_save.py plan --session S             what a save would do; writes nothing
   catalog_save.py set  --session S --json F    keep keywords and the user's answers in the session, and plan again
-  catalog_save.py save --session S --plan ID   save, if the plan is still the one that was shown
+  catalog_save.py save --session S --plan ID [--workflow]
+                                               save, if the plan is still the one that was shown; with
+                                               --workflow also the version Gate 4 published (after its functions)
 
 F: {"keywords": {step: [word, ...]},           proposed for the steps in the plan's "needs_keywords" (4-10 words)
     "user_keywords": {step: [word, ...]},      what the user changed them to: always used
@@ -29,11 +30,19 @@ What happens to each step of the workflow:
 The answer to a question may be another name, in the catalog only: the step keeps its own.
 
 Nothing is saved while a question is open. Each function is saved completely or not at all; they are
-not one unit, so after an error the same save can be run again (what was saved is then reused).
+not one unit, so after an error the same save can be run again (what was saved is then reused). A new
+version that came from a catalog version (adapted, or reused and changed) records it as derived_from.
+
+The workflow (catalog_workflow.py) is saved only after all its functions are: if one step is not saved
+(not verified, skipped, refused, or its save failed) nothing of the workflow is written, and the functions
+that were saved stay. Its uses.json names the function version each step was saved as, with both hashes,
+which must still be that version's. The version number is the one Gate 4 published: if the catalog has it
+already, with the same files and code, nothing is written; with other content the save is refused.
 
 In the session's state.json:
   catalog_answers    {step: {"code", "keywords", "by", "name", "new_version", "skip"}}, for that code only
   catalog_functions  {step: {"name", "version", "code_hash", "spec_hash"}}: what each step is in the catalog
+  catalog_workflow   {"workflow_id", "name", "version"}: the workflow version saved (or found there)
 """
 from __future__ import annotations
 
@@ -46,10 +55,12 @@ from pathlib import Path
 import catalog
 import catalog_reuse
 import catalog_search
+import catalog_workflow
 import function_hash
 import ids
 import runstate
-from catalog_store import CatalogUnavailable, DamagedVersion, Store, StoreError, check_name, stored_function
+from catalog_store import CatalogUnavailable, DamagedVersion, Store, StoreError, check_name, stored_function, where_from
+from catalog_workflow import NotStorable
 from curate_models import FunctionSpec, WorkflowSpec
 from plain_contract import is_plain
 
@@ -267,16 +278,60 @@ def _store(state: dict) -> Store:
     return Store(Path(state["catalog_dir"]).expanduser())
 
 
+def _blocked(item: dict) -> str:
+    if item["status"] == "ask":
+        return "waits for your answer"
+    if item["status"] == "refused":
+        return f"cannot be saved ({item['reason']})"
+    return item["reason"]
+
+
+def _plan_workflow(store: Store, state: dict, steps: list[dict]) -> dict:
+    """The workflow part of the plan: "none" (no published version), "refused", "save" or "same"."""
+    wid = state.get("workflow_id")
+    item = {"workflow_id": wid, "status": "none", "reason": None, "name": None, "version": None, "seen": None, "from": None}
+    if not wid:
+        return {**item, "reason": "no published version to store (Gate 4 approval publishes it)"}
+    try:
+        pub = catalog_workflow.published(state)
+    except (NotStorable, ids.IdError) as e:
+        return {**item, "status": "refused", "reason": str(e)}
+    item.update(name=pub["name"], version=pub["version"])
+    blocked = [f"step `{i['step']}` {_blocked(i)}" if i["status"] == "ask" else f"step `{i['step']}`: {_blocked(i)}"
+               for i in steps if i["status"] not in ("save", "reuse", "linked")]
+    if blocked:
+        return {**item, "status": "refused", "reason": "; ".join(blocked) + ". A workflow is saved only with all its "
+                "functions; the verified functions can still be saved"}
+    nodes = {n.name: n for n in _nodes(state)}
+    hashes = {step: function_hash.code_hash(code) for step, code in pub["code"].items()}
+    if differ := [step for step, h in hashes.items() if step not in nodes or function_hash.code_hash(nodes[step].code or "") != h]:
+        return {**item, "status": "refused", "reason": f"step(s) {', '.join(differ)} differ from the published version"}
+    return {**item, **catalog_workflow.plan(store, state, pub, hashes)}
+
+
 def make_plan(state: dict) -> dict:
     """What a save would do now, from the session's state and its catalog. Writes nothing."""
     store, taken = _store(state), {}
     store.check_format()
     steps = [_plan_step(store, n, state, taken) for n in _nodes(state)]
-    text = json.dumps([str(store.root), state.get("workflow_id"), steps], sort_keys=True)
+    workflow = _plan_workflow(store, state, steps)
+    text = json.dumps([str(store.root), state.get("workflow_id"), steps, workflow], sort_keys=True)
     plan = {"plan": hashlib.sha256(text.encode()).hexdigest()[:8], "catalog_dir": str(store.root), "steps": steps,
+            "workflow": workflow,
             "needs_keywords": [i["step"] for i in steps if i["needs_keywords"]],
             "questions": [{k: i[k] for k in ("step", "question", "options")} for i in steps if i["status"] == "ask"]}
-    return {**plan, "lines": plan_lines(plan)}
+    return {**plan, "lines": plan_lines(plan), "workflow_line": workflow_line(workflow)}
+
+
+def workflow_line(w: dict) -> str:
+    if w["status"] == "none":
+        return f"- {w['reason']}"
+    at = f"`{w['workflow_id']}`"
+    if w["status"] == "refused":
+        return f"- {at} — **cannot be saved:** {w['reason']}"
+    if w["status"] == "same":
+        return f"- {at} — already in the catalog {w['from']}: nothing to write"
+    return f"- {at} — new version {w['version']} of `{w['name']}`, using the function versions above (uses.json)"
 
 
 def plan_lines(plan: dict) -> list[str]:
@@ -308,7 +363,8 @@ def preview_lines(state: dict) -> list[str]:
     """For Gate 5's preview (spec.save_preview)."""
     plan = make_plan(state)
     return ["Functions in the catalog (the layout reuse reads; the older layout is still written beside it):",
-            *plan["lines"], "", f"Plan `{plan['plan']}`: if the catalog or your answers change after this, "
+            *plan["lines"], "", "Workflow in the catalog (Save workflow and Save both save its functions first):",
+            plan["workflow_line"], "", f"Plan `{plan['plan']}`: if the catalog or your answers change after this, "
             "the save stops and shows a new plan."]
 
 
@@ -367,7 +423,7 @@ def _refuse_execution(state: dict) -> None:
                          "session that approved it")
 
 
-def save(session: Path, plan_id: str) -> dict:
+def save(session: Path, plan_id: str, workflow: bool = False) -> dict:
     state = runstate.load(session)
     _refuse_execution(state)
     if problem := catalog.deployed_run_problem(state):
@@ -401,8 +457,11 @@ def save(session: Path, plan_id: str) -> dict:
                 created = False
                 if i["status"] == "save" or i["changes_labels"]:
                     f = nodes[i["step"]].model_copy(update={"name": i["name"]})
+                    origin = catalog_reuse.parse(f.catalog_id)  # name@v<N>: the catalog version it came from
                     created = store.save_function(f, workflow=state.get("workflow_id") or "", keywords=i["keywords"],
-                                                  relabel=True, expect=i["seen"])["created"]
+                                                  relabel=True, expect=i["seen"],
+                                                  derived_from=catalog_reuse.label(*origin) if origin and origin[1]
+                                                  else None)["created"]
                 saved.append({"step": i["step"], "name": i["name"], "version": i["version"], "created": created,
                               "labels_changed": i["changes_labels"], **({"linked": True} if i["status"] == "linked" else {})})
                 record(i)
@@ -415,10 +474,39 @@ def save(session: Path, plan_id: str) -> dict:
         stopped = str(e)
         if todo and any(x["step"] == todo[0]["step"] for x in saved):
             todo.pop(0)  # saved, but the session could not be written
-    return {"ok": not (failed or stopped), "catalog_dir": str(store.root), "saved": saved, "failed": failed,
-            "not_tried": [i["step"] for i in todo],
+    wf = _save_workflow(session, store, plan, failed or stopped or todo) if workflow else None
+    return {"ok": not (failed or stopped) and (wf is None or wf["ok"]), "catalog_dir": str(store.root), "saved": saved,
+            "failed": failed, "not_tried": [i["step"] for i in todo], **({"workflow": wf} if wf else {}),
             "skipped": [{"step": i["step"], "reason": i["reason"]} for i in plan["steps"] if i["status"] == "skip"],
             **({"error": f"stopped: {stopped}"} if stopped else {})}
+
+
+def _save_workflow(session: Path, store: Store, plan: dict, functions_failed) -> dict:
+    """After the functions: the workflow, all at once or nothing of it."""
+    w = plan["workflow"]
+    out = {"ok": False, "workflow_id": w["workflow_id"], "saved": False, "already_there": False}
+    nothing = "Nothing of the workflow was written; the functions above that were saved stay saved."
+    if w["status"] in ("none", "refused"):
+        return {**out, "reason": f"{w['reason']}. {nothing}"}
+    if functions_failed:
+        return {**out, "reason": f"not all its functions were saved (see failed and not_tried). {nothing}"}
+    try:
+        state = runstate.load(session)
+        pub = catalog_workflow.published(state)
+        files = catalog_workflow.files_to_store(pub, catalog_workflow.uses(pub, state.get("catalog_functions") or {}),
+                                                ids.project_of_path(session), state.get("run_id"))
+        got = store.save_workflow(pub["name"], pub["version"], files, expect=w["seen"])
+    except (NotStorable, StoreError, OSError) as e:
+        return {**out, "reason": f"{e}. {nothing}"}
+    out.update(ok=True, name=got["name"], version=got["version"], saved=got["created"], already_there=not got["created"])
+    if not got["created"]:
+        out["from"] = where_from({"stored_from": got.get("stored_from") or {}})
+    try:
+        runstate.update(session, lambda s: s.update(catalog_workflow={"workflow_id": pub["workflow_id"], "name": got["name"],
+                                                                      "version": got["version"]}))
+    except OSError as e:
+        out.update(ok=False, reason=f"the workflow is in the catalog, but the session could not record it: {e}")
+    return out
 
 
 def main(argv=None) -> int:
@@ -431,6 +519,7 @@ def main(argv=None) -> int:
             sp.add_argument("--json", required=True)
         if cmd == "save":
             sp.add_argument("--plan", required=True, help="the plan's ID, as the user saw it")
+            sp.add_argument("--workflow", action="store_true", help="also save the workflow, after its functions")
     args = p.parse_args(argv)
     if runstate.resolve_args(args, "session"):
         return 2
@@ -445,7 +534,7 @@ def main(argv=None) -> int:
         elif args.cmd == "set":
             result = set_answers(session, json.loads(Path(args.json).read_text()))
         else:
-            result = save(session, args.plan)
+            result = save(session, args.plan, args.workflow)
     except (InputError, StoreError, OSError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}))
         return 2

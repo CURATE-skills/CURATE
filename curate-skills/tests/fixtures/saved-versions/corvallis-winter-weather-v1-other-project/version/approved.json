@@ -1,0 +1,214 @@
+{
+  "approved_at": "2026-12-14T14:47:53",
+  "content_hash": "sha256:475d62231f12891bb050832d6a6f1fd02ce48d906503ba51df602d18ce8a9f21",
+  "inputs_sha256": "ef3b390444a1c8b9e93e5096ce26068b0a36b0bda0fc2e30b616af137b30253c",
+  "schema": 1,
+  "session": "20261214-143912-fcbb",
+  "spec": {
+    "assumptions": [
+      "\"the 10-year average\" -> the 10 winters immediately before 2024-25: 2014-15 through 2023-24 (Dec 1 - end of Feb each, 2014-12-01 to 2024-02-29)",
+      "\"for the same days\" -> same calendar month-day (Dec 1 .. Feb 28), arithmetic mean across those 10 winters; n_years per day recorded",
+      "missing data -> missing days are skipped in the average and left empty in winter 2024-25; values with a non-blank GHCN quality flag are treated as missing",
+      "leap days -> Feb 29 (2016, 2020, 2024) excluded, since winter 2024-25 has none",
+      "units -> GHCN stores PRCP in tenths of mm and TMIN/TMAX in tenths of \u00b0C; all divided by 10 to give mm and \u00b0C",
+      "\"the Corvallis, Oregon station\" -> GHCN-Daily station USC00351862 (CORVALLIS STATE UNIV)"
+    ],
+    "base_image": "python:3.13-slim",
+    "compute_target": "GH",
+    "data_flow": [
+      {
+        "file": "USC00351862_daily.csv",
+        "folder": "corvallis-winter-weather",
+        "format": "csv",
+        "from_node": "download_ghcn_data",
+        "to_node": "compare_winter_variable"
+      },
+      {
+        "file": "winter_comparison_{rank}.csv",
+        "folder": "corvallis-winter-weather",
+        "format": "csv",
+        "from_node": "compare_winter_variable",
+        "to_node": "plot_winter_comparison"
+      },
+      {
+        "file": "winter_coverage_{rank}.json",
+        "folder": "corvallis-winter-weather",
+        "format": "json",
+        "from_node": "compare_winter_variable",
+        "to_node": "plot_winter_comparison"
+      }
+    ],
+    "data_store": "S3",
+    "date_ranges": [
+      {
+        "end": "2025-02-28",
+        "name": "winter",
+        "nodes": [
+          "download_ghcn_data",
+          "compare_winter_variable",
+          "plot_winter_comparison"
+        ],
+        "phrase": "winter 2024-25 (Dec 2024 - Feb 2025)",
+        "source": "GHCN-Daily station USC00351862",
+        "start": "2024-12-01"
+      },
+      {
+        "end": "2024-02-29",
+        "name": "baseline",
+        "nodes": [
+          "download_ghcn_data",
+          "compare_winter_variable",
+          "plot_winter_comparison"
+        ],
+        "phrase": "the 10-year average for the same days (Dec 1 - Feb 28/29 of winters 2014-15 to 2023-24 only)",
+        "source": "GHCN-Daily station USC00351862",
+        "start": "2014-12-01"
+      }
+    ],
+    "description": "Compare winter 2024-25 daily PRCP, TMIN and TMAX at the Corvallis, Oregon GHCN station with the 10-year average for the same days, and plot one three-panel figure.",
+    "edges": [
+      {
+        "condition": null,
+        "from_node": "download_ghcn_data",
+        "to_node": "compare_winter_variable"
+      },
+      {
+        "condition": null,
+        "from_node": "compare_winter_variable",
+        "to_node": "plot_winter_comparison"
+      }
+    ],
+    "entry": "download_ghcn_data",
+    "folder": "corvallis-winter-weather",
+    "name": "corvallis_winter_weather",
+    "nodes": [
+      {
+        "catalog_id": "6b447849-58a8-4439-aa3d-8a148670ddef",
+        "code": "import csv\nimport datetime as dt\nimport io\nimport os\nimport shutil\nimport tempfile\n\nimport requests\n\nGHCN_URL = (\n    \"https://www.ncei.noaa.gov/data/global-historical-climatology-network-daily/\"\n    \"access/USC00351862.csv\"\n)\n\nVARIABLES = (\"PRCP\", \"TMIN\", \"TMAX\")\nWINTER = (dt.date(2024, 12, 1), dt.date(2025, 2, 28))\nBASELINE = (dt.date(2014, 12, 1), dt.date(2024, 2, 29))\n\n\ndef _curate_copy(src, dst):\n    \"\"\"Copy a file unless src and dst are the same path (added by migrate_catalog.py).\"\"\"\n    if os.path.abspath(src) != os.path.abspath(dst):\n        shutil.copyfile(src, dst)\n\n\ndef _dec_feb_days(start, end):\n    \"\"\"Every Dec/Jan/Feb calendar day from start to end, both inclusive.\"\"\"\n    days = set()\n    d = start\n    while d <= end:\n        if d.month in (12, 1, 2):\n            days.add(d)\n        d += dt.timedelta(days=1)\n    return days\n\n\ndef _check_coverage(content):\n    \"\"\"Parse the CSV, log coverage per variable and period, raise if a period is not covered.\"\"\"\n    text = content.decode(\"utf-8\", errors=\"replace\")\n    reader = csv.DictReader(io.StringIO(text))\n    header = [h.strip() for h in (reader.fieldnames or [])]\n    missing_cols = [c for c in (\"DATE\",) + VARIABLES if c not in header]\n    if missing_cols:\n        msg = f\"ERROR: downloaded CSV lacks column(s) {missing_cols}; header: {header[:20]}\"\n        print(msg, flush=True)\n        raise RuntimeError(msg)\n\n    observed = {v: set() for v in VARIABLES}\n    first = last = None\n    n_rows = 0\n    for row in reader:\n        row = {(k or \"\").strip(): (val or \"\").strip() for k, val in row.items()}\n        try:\n            d = dt.date.fromisoformat(row[\"DATE\"])\n        except ValueError:\n            continue\n        n_rows += 1\n        first = d if first is None or d < first else first\n        last = d if last is None or d > last else last\n        for v in VARIABLES:\n            if row.get(v, \"\") != \"\":\n                observed[v].add(d)\n\n    if first is None:\n        msg = \"ERROR: downloaded CSV has no rows with a valid DATE\"\n        print(msg, flush=True)\n        raise RuntimeError(msg)\n    print(f\"Station USC00351862: {n_rows} daily rows, data covers {first}..{last}\", flush=True)\n\n    periods = {\n        \"winter 2024-25\": WINTER,\n        \"10-year baseline (winters 2014-15..2023-24, Dec-Feb only)\": BASELINE,\n    }\n    for label, (start, end) in periods.items():\n        if first > start or last < end:\n            msg = (f\"ERROR: station record does not span {label} {start}..{end}; \"\n                   f\"the data covers {first}..{last}\")\n            print(msg, flush=True)\n            raise ValueError(msg)\n\n    for label, (start, end) in periods.items():\n        expected = _dec_feb_days(start, end)\n        for v in VARIABLES:\n            present = len(expected & observed[v])\n            print(f\"  {v} {label} {start}..{end}: expected {len(expected)} days, \"\n                  f\"present {present}, missing {len(expected) - present}\", flush=True)\n            if present == 0:\n                msg = (f\"ERROR: no {v} observations in {start}..{end} ({label}); \"\n                       f\"the data covers {first}..{last}\")\n                print(msg, flush=True)\n                raise ValueError(msg)\n\n\ndef main(inputs, outputs, params):\n    \"\"\"Download the NOAA GHCN-Daily CSV for station USC00351862 and write it unchanged.\"\"\"\n    output1 = outputs[\"output1\"]\n    print(f\"Downloading GHCN-Daily station CSV from {GHCN_URL}\", flush=True)\n    try:\n        resp = requests.get(GHCN_URL, timeout=300)\n        resp.raise_for_status()\n    except Exception as e:\n        print(f\"ERROR: failed to download {GHCN_URL}: {e}\", flush=True)\n        raise\n\n    content = resp.content\n    if not content or not content.strip():\n        msg = f\"ERROR: empty response from {GHCN_URL}\"\n        print(msg, flush=True)\n        raise RuntimeError(msg)\n\n    n_lines = content.count(b\"\\n\")\n    print(f\"Downloaded {len(content)} bytes, ~{n_lines} lines\", flush=True)\n\n    _check_coverage(content)\n\n    tmpdir = tempfile.mkdtemp()\n    local_path = os.path.join(tmpdir, \"station.csv\")\n    with open(local_path, \"wb\") as f:\n        f.write(content)\n\n    _curate_copy(local_path, output1)\n    print(f\"Wrote station CSV to {output1}\", flush=True)\n",
+        "dependencies": [
+          "requests"
+        ],
+        "description": "Download daily NOAA GHCN weather data for the Corvallis, Oregon station (GHCN-Daily station USC00351862, CORVALLIS STATE UNIV) from NOAA NCEI's public per-station access endpoint https://www.ncei.noaa.gov/data/global-historical-climatology-network-daily/access/USC00351862.csv (no credentials). Check the response succeeded and is non-empty, with a DATE column and PRCP, TMIN and TMAX columns; write the raw CSV unchanged as the station data file for the downstream per-variable step. Confirm the station's data covers both periods: winter 2024-25 = 2024-12-01 to 2025-02-28 (both inclusive) and the 10-year average period = the 10 preceding winters 2014-15 through 2023-24, Dec 1 to end of Feb of each (overall 2014-12-01 to 2024-02-29; only Dec-Feb days count). Log the station's first and last DATE and, per variable (PRCP, TMIN, TMAX) and per period, the number of expected, present and missing days. Raise a clear error if the record does not span both periods, or if a variable has no observed values in either range, naming the range and the first and last dates in the data.",
+        "inputs": [],
+        "name": "download_ghcn_data",
+        "origin_kind": "catalog",
+        "origin_name": "download_ghcn_station",
+        "outputs": [
+          {
+            "description": "Raw GHCN-Daily CSV for USC00351862, unchanged",
+            "kind": "file",
+            "name": "USC00351862_daily.csv",
+            "read": null,
+            "type": "csv"
+          }
+        ],
+        "rank": 1,
+        "secrets": [],
+        "source": "adapt",
+        "tests": null,
+        "user_model_mode": null
+      },
+      {
+        "catalog_id": "d0bfd1b3-9f67-4399-a750-28e0b1c37594",
+        "code": "import datetime as dt\nimport json\n\nimport pandas as pd\n\nRANK_VARIABLES = {1: \"PRCP\", 2: \"TMIN\", 3: \"TMAX\"}\nUNITS = {\"PRCP\": \"mm\", \"TMIN\": \"\u00b0C\", \"TMAX\": \"\u00b0C\"}\nSTATION_ID = \"USC00351862\"\n\nWINTER_START = dt.date(2024, 12, 1)\nWINTER_END = dt.date(2025, 2, 28)\nBASELINE_START = dt.date(2014, 12, 1)\nBASELINE_END = dt.date(2024, 2, 29)\nBASELINE_WINTER_YEARS = list(range(2014, 2024))  # Dec of Y with Jan-Feb of Y+1\nBASELINE_LABEL = \"2014-15 to 2023-24\"\n\n\ndef _dec_feb_days(start, end):\n    \"\"\"Every Dec/Jan/Feb day from start to end inclusive, Feb 29 excluded.\"\"\"\n    days = []\n    d = start\n    while d <= end:\n        if d.month in (12, 1, 2) and not (d.month == 2 and d.day == 29):\n            days.append(d)\n        d += dt.timedelta(days=1)\n    return days\n\n\ndef _qflag(attr):\n    \"\"\"GHCN quality flag: 2nd comma-separated field of the <VAR>_ATTRIBUTES value.\"\"\"\n    parts = str(attr).split(\",\")\n    return parts[1].strip() if len(parts) > 1 else \"\"\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    in_path = inputs[\"input1\"]\n    out_csv = outputs[\"output1\"]\n    out_json = outputs[\"output2\"]\n    rank = int(params[\"rank\"])\n    if rank not in RANK_VARIABLES:\n        msg = f\"ERROR: unexpected rank {rank}; expected 1..3\"\n        print(msg, flush=True)\n        raise ValueError(msg)\n    var = RANK_VARIABLES[rank]\n    attr_col = f\"{var}_ATTRIBUTES\"\n    units = UNITS[var]\n    print(f\"Rank {rank}: processing {var} from {in_path}\", flush=True)\n\n    df = pd.read_csv(in_path, dtype=str, keep_default_na=False)\n    df.columns = [c.strip() for c in df.columns]\n    missing_cols = [c for c in (\"DATE\", var, attr_col) if c not in df.columns]\n    if missing_cols:\n        msg = f\"ERROR: input CSV {in_path} lacks column(s) {missing_cols}\"\n        print(msg, flush=True)\n        raise ValueError(msg)\n\n    df[\"date\"] = pd.to_datetime(df[\"DATE\"].str.strip(), errors=\"coerce\").dt.date\n    df = df.dropna(subset=[\"date\"])\n    if df.empty:\n        msg = f\"ERROR: input CSV {in_path} has no rows with a valid DATE\"\n        print(msg, flush=True)\n        raise ValueError(msg)\n    first_date = min(df[\"date\"])\n    last_date = max(df[\"date\"])\n    print(f\"Station record covers {first_date}..{last_date} ({len(df)} rows)\", flush=True)\n\n    raw = pd.to_numeric(df[var].str.strip(), errors=\"coerce\")\n    flagged = df[attr_col].map(_qflag) != \"\"\n    n_flagged = int((raw.notna() & flagged).sum())\n    value = raw.where(~flagged) / 10.0  # tenths of mm -> mm, tenths of \u00b0C -> \u00b0C\n    obs = pd.Series(value.values, index=df[\"date\"].values).dropna()\n    obs = obs[~obs.index.duplicated(keep=\"first\")]\n    print(f\"{var}: {len(obs)} observed values, {n_flagged} quality-flagged values \"\n          f\"treated as missing\", flush=True)\n\n    winter_days = _dec_feb_days(WINTER_START, WINTER_END)\n    baseline_days = _dec_feb_days(BASELINE_START, BASELINE_END)\n    winter_obs = obs[obs.index.isin(winter_days)]\n    base_obs = obs[obs.index.isin(baseline_days)]\n\n    for label, (s, e), sub in (\n        (\"winter 2024-25\", (WINTER_START, WINTER_END), winter_obs),\n        (f\"10-year baseline (winters {BASELINE_LABEL}, Dec-Feb)\", (BASELINE_START, BASELINE_END),\n         base_obs),\n    ):\n        if sub.empty:\n            msg = (f\"no {var} observations in {s}..{e} ({label}); \"\n                   f\"the data covers {first_date}..{last_date}\")\n            print(f\"ERROR: {msg}\", flush=True)\n            raise ValueError(msg)\n\n    base_md = pd.DataFrame({\n        \"md\": [(d.month, d.day) for d in base_obs.index],\n        \"v\": base_obs.values,\n    })\n    stats = base_md.groupby(\"md\")[\"v\"].agg([\"mean\", \"count\"])\n\n    rows = []\n    for d in winter_days:\n        wv = winter_obs.get(d)\n        md = (d.month, d.day)\n        if md in stats.index:\n            avg = float(stats.loc[[md], \"mean\"].iloc[0])\n            n = int(stats.loc[[md], \"count\"].iloc[0])\n        else:\n            avg, n = None, 0\n        rows.append({\n            \"date\": d.isoformat(),\n            \"variable\": var,\n            \"units\": units,\n            \"winter_2024_25\": None if wv is None else round(float(wv), 4),\n            \"ten_year_avg\": None if avg is None else round(avg, 4),\n            \"n_years\": n,\n        })\n    out = pd.DataFrame(rows, columns=[\"date\", \"variable\", \"units\", \"winter_2024_25\",\n                                      \"ten_year_avg\", \"n_years\"])\n    out.to_csv(out_csv, index=False, encoding=\"utf-8\")\n    print(f\"Wrote {len(out)} rows to {out_csv}\", flush=True)\n\n    coverage = {\n        \"variable\": var,\n        \"units\": units,\n        \"station_id\": STATION_ID,\n        \"winter_start\": WINTER_START.isoformat(),\n        \"winter_end\": WINTER_END.isoformat(),\n        \"baseline_start\": BASELINE_START.isoformat(),\n        \"baseline_end\": BASELINE_END.isoformat(),\n        \"baseline_winters\": BASELINE_LABEL,\n        \"station_first_date\": first_date.isoformat(),\n        \"station_last_date\": last_date.isoformat(),\n        \"winter_days_expected\": len(winter_days),\n        \"winter_days_present\": int(len(winter_obs)),\n        \"winter_days_missing\": len(winter_days) - int(len(winter_obs)),\n        \"baseline_days_expected\": len(baseline_days),\n        \"baseline_days_present\": int(len(base_obs)),\n        \"baseline_days_missing\": len(baseline_days) - int(len(base_obs)),\n        \"covers_both\": bool(first_date <= BASELINE_START and last_date >= WINTER_END),\n    }\n    with open(out_json, \"w\", encoding=\"utf-8\") as f:\n        json.dump(coverage, f, indent=2, ensure_ascii=False)\n    print(f\"Coverage: {json.dumps(coverage, ensure_ascii=False)}\", flush=True)\n    print(f\"Wrote coverage to {out_json}\", flush=True)\n",
+        "dependencies": [
+          "pandas"
+        ],
+        "description": "Process the three variables in parallel, one per variable, selected by params['rank'] (rank 1 = PRCP, 2 = TMIN, 3 = TMAX). Read the station CSV. For its variable, compare winter 2024-25 daily values (2024-12-01 to 2025-02-28, both inclusive, 90 days) with the 10-year average for the same days: for each calendar month-day of Dec 1 - Feb 28, the arithmetic mean across the 10 preceding winters 2014-15 through 2023-24 (Dec of year Y with Jan-Feb of Y+1, Y = 2014..2023; overall 2014-12-01 to 2024-02-29), ignoring missing values. Feb 29 is excluded since winter 2024-25 has none. A value whose GHCN quality flag (2nd field of the <VAR>_ATTRIBUTES column) is non-blank is treated as missing. Convert GHCN units: PRCP from tenths of mm to mm, TMIN and TMAX from tenths of \u00b0C to \u00b0C (divide by 10). Write its ranked comparison CSV with one row per day of winter 2024-25 in date order and columns date (YYYY-MM-DD, 2024-12-01..2025-02-28), variable, units (mm or \u00b0C), winter_2024_25 (empty where missing), ten_year_avg (empty if no baseline year has a value), n_years (the per-day count of years contributing to the average, 0-10). Also write its ranked coverage JSON with: variable, units, station_id 'USC00351862', winter_start '2024-12-01', winter_end '2025-02-28', baseline_start '2014-12-01', baseline_end '2024-02-29', baseline_winters '2014-15 to 2023-24', station_first_date and station_last_date (overall record), winter_days_expected/present/missing, baseline_days_expected/present/missing (Dec-Feb days only, Feb 29 excluded), and covers_both (true when the station record spans both periods). Raise if either range has no observed values for its variable, naming the range and the first and last dates in the data.",
+        "inputs": [
+          {
+            "description": "Raw station CSV",
+            "kind": "file",
+            "name": "USC00351862_daily.csv",
+            "read": null,
+            "type": "csv"
+          }
+        ],
+        "name": "compare_winter_variable",
+        "origin_kind": "catalog",
+        "origin_name": "process_weather_variable",
+        "outputs": [
+          {
+            "description": "Daily winter 2024-25 vs 10-year average for this rank's variable",
+            "kind": "file",
+            "name": "winter_comparison_{rank}.csv",
+            "read": null,
+            "type": "csv"
+          },
+          {
+            "description": "Exact date ranges and data coverage for this rank's variable",
+            "kind": "file",
+            "name": "winter_coverage_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "rank": 3,
+        "secrets": [],
+        "source": "adapt",
+        "tests": null,
+        "user_model_mode": null
+      },
+      {
+        "catalog_id": "f59c3cd8-44f5-40e0-bf30-628f08b0c12b",
+        "code": "import json\nimport os\n\nimport matplotlib\n\nmatplotlib.use(\"Agg\")\nimport matplotlib.dates as mdates  # noqa: E402\nimport matplotlib.pyplot as plt  # noqa: E402\nimport pandas as pd  # noqa: E402\n\nSTATION_ID = \"USC00351862\"\nSTATION_NAME = \"Corvallis, OR\"\n\nWINTER_START = pd.Timestamp(\"2024-12-01\")\nWINTER_END = pd.Timestamp(\"2025-02-28\")\nBASELINE_START = \"2014-12-01\"\nBASELINE_END = \"2024-02-29\"\nBASELINE_WINTERS = \"2014-15 to 2023-24\"\n\n# Panel order, top to bottom: precipitation, min temperature, max temperature\nPANELS = [\n    (\"PRCP\", \"Precipitation\", \"Precipitation (mm)\", \"mm\"),\n    (\"TMIN\", \"Minimum temperature\", \"Min temperature (\u00b0C)\", \"\u00b0C\"),\n    (\"TMAX\", \"Maximum temperature\", \"Max temperature (\u00b0C)\", \"\u00b0C\"),\n]\n\nREQUIRED_COLS = {\"date\", \"variable\", \"units\", \"winter_2024_25\", \"ten_year_avg\", \"n_years\"}\nREQUIRED_KEYS = {\n    \"variable\", \"station_first_date\", \"station_last_date\",\n    \"winter_days_expected\", \"winter_days_present\", \"winter_days_missing\",\n    \"baseline_days_expected\", \"baseline_days_present\", \"baseline_days_missing\",\n    \"covers_both\",\n}\n\n\ndef _fail(exc_type, msg):\n    print(f\"ERROR: {msg}\", flush=True)\n    raise exc_type(msg)\n\n\ndef _as_list(value, slot):\n    paths = [value] if isinstance(value, str) else list(value or [])\n    if not paths:\n        _fail(FileNotFoundError, f\"input {slot} holds no files\")\n    for p in paths:\n        if not os.path.isfile(p) or os.path.getsize(p) == 0:\n            _fail(FileNotFoundError, f\"input {slot}: file {p} is missing or empty\")\n    return paths\n\n\ndef main(inputs: dict, outputs: dict, params: dict) -> None:\n    csv_paths = _as_list(inputs.get(\"input1\"), \"input1\")\n    json_paths = _as_list(inputs.get(\"input2\"), \"input2\")\n    print(f\"Reading {len(csv_paths)} comparison CSVs and {len(json_paths)} coverage JSONs\",\n          flush=True)\n\n    # --- comparison tables, keyed by their own 'variable' column ---\n    tables = {}\n    for p in csv_paths:\n        df = pd.read_csv(p, encoding=\"utf-8\")\n        missing_cols = REQUIRED_COLS - set(df.columns)\n        if missing_cols:\n            _fail(ValueError, f\"{p} missing columns {sorted(missing_cols)}\")\n        if df.empty:\n            _fail(ValueError, f\"{p} has no rows\")\n        variables = df[\"variable\"].dropna().unique().tolist()\n        if len(variables) != 1:\n            _fail(ValueError, f\"{p} should hold exactly one variable, found {variables}\")\n        var = variables[0]\n        if var in tables:\n            _fail(ValueError, f\"variable {var} appears in more than one comparison CSV\")\n        df[\"date\"] = pd.to_datetime(df[\"date\"], errors=\"coerce\")\n        df[\"winter_2024_25\"] = pd.to_numeric(df[\"winter_2024_25\"], errors=\"coerce\")\n        df[\"ten_year_avg\"] = pd.to_numeric(df[\"ten_year_avg\"], errors=\"coerce\")\n        df = df.dropna(subset=[\"date\"])\n        df = df[(df[\"date\"] >= WINTER_START) & (df[\"date\"] <= WINTER_END)].sort_values(\"date\")\n        tables[var] = df\n\n    # --- coverage records ---\n    coverage = {}\n    for p in json_paths:\n        with open(p, encoding=\"utf-8\") as f:\n            rec = json.load(f)\n        missing_keys = REQUIRED_KEYS - set(rec)\n        if missing_keys:\n            _fail(ValueError, f\"{p} missing keys {sorted(missing_keys)}\")\n        coverage[rec[\"variable\"]] = rec\n\n    for var, _, _, _ in PANELS:\n        if var not in tables:\n            _fail(ValueError, f\"no comparison table for {var} in input1\")\n        if var not in coverage:\n            _fail(ValueError, f\"no coverage record for {var} in input2\")\n\n    first_dates = sorted({coverage[v][\"station_first_date\"] for v, _, _, _ in PANELS})\n    last_dates = sorted({coverage[v][\"station_last_date\"] for v, _, _, _ in PANELS})\n    data_span = f\"{first_dates[0]}..{last_dates[-1]}\"\n\n    # --- observed counts before plotting; an empty range is an error ---\n    stats = {}\n    for var, _, _, units in PANELS:\n        df = tables[var]\n        w = df[\"winter_2024_25\"].dropna()\n        b = df[\"ten_year_avg\"].dropna()\n        if w.empty:\n            _fail(ValueError, f\"no {var} observations in {WINTER_START.date()}..{WINTER_END.date()}\"\n                              f\" (winter 2024-25); the data covers {data_span}\")\n        if b.empty:\n            _fail(ValueError, f\"no {var} observations in {BASELINE_START}..{BASELINE_END}\"\n                              f\" (10-year baseline); the data covers {data_span}\")\n        stats[var] = {\n            \"units\": units,\n            \"n_days\": len(df),\n            \"winter_mean\": float(w.mean()),\n            \"winter_n\": int(len(w)),\n            \"base_mean\": float(b.mean()),\n            \"base_n\": int(len(b)),\n            \"winter_total\": float(w.sum()),\n            \"base_total\": float(b.sum()),\n        }\n\n    covers_all = all(bool(coverage[v][\"covers_both\"]) for v, _, _, _ in PANELS)\n    winter_range = f\"{WINTER_START.date()} to {WINTER_END.date()}\"\n    baseline_range = (f\"winters {BASELINE_WINTERS}, Dec 1 - Feb 28/29 \"\n                      f\"({BASELINE_START} to {BASELINE_END})\")\n\n    # --- figure ---\n    fig, axes = plt.subplots(len(PANELS), 1, figsize=(11, 10), sharex=True)\n    handles = labels = None\n    for ax, (var, title, ylabel, _) in zip(axes, PANELS):\n        sub = tables[var]\n        ax.plot(sub[\"date\"], sub[\"winter_2024_25\"], linestyle=\"-\", color=\"tab:blue\",\n                label=\"Winter 2024-25\")\n        ax.plot(sub[\"date\"], sub[\"ten_year_avg\"], linestyle=\"--\", color=\"tab:orange\",\n                label=f\"10-year average (winters {BASELINE_WINTERS})\")\n        ax.set_title(title)\n        ax.set_ylabel(ylabel)\n        ax.grid(True, alpha=0.3)\n        if handles is None:\n            handles, labels = ax.get_legend_handles_labels()\n    axes[-1].set_xlabel(\"Date\")\n    axes[-1].set_xlim(WINTER_START, WINTER_END)\n    axes[-1].xaxis.set_major_locator(mdates.MonthLocator(bymonthday=(1, 15)))\n    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter(\"%b %d\\n%Y\"))\n    fig.suptitle(f\"{STATION_NAME} (GHCN {STATION_ID}): winter 2024-25 vs 10-year average\")\n    fig.tight_layout(rect=(0, 0, 1, 0.97))\n\n    # One figure-level legend to the right of the axes, outside the plotting area.\n    fig.legend(handles, labels, loc=\"center left\", bbox_to_anchor=(1.0, 0.5), frameon=True)\n\n    cover_txt = (\"confirmed for PRCP, TMIN and TMAX\" if covers_all\n                 else \"NOT confirmed for every variable (see summary)\")\n    caption = (\n        f\"Winter 2024-25: {winter_range} (90 days). \"\n        f\"10-year average: {baseline_range}, per calendar day; Feb 29 excluded.\\n\"\n        f\"Station record {data_span}; coverage of both periods {cover_txt}. \"\n        \"Days present (winter / baseline): \"\n        + \"; \".join(f\"{v} {coverage[v]['winter_days_present']}/{coverage[v]['winter_days_expected']}\"\n                    f\" / {coverage[v]['baseline_days_present']}/\"\n                    f\"{coverage[v]['baseline_days_expected']}\" for v, _, _, _ in PANELS)\n    )\n    fig.text(0.5, -0.01, caption, ha=\"center\", va=\"top\", fontsize=9, wrap=False)\n\n    fig.savefig(outputs[\"output1\"], dpi=150, bbox_inches=\"tight\")\n    plt.close(fig)\n    print(f\"Wrote figure to {outputs['output1']}\", flush=True)\n\n    # --- summary text ---\n    lines = [\n        f\"Station: {STATION_NAME}, GHCN-Daily {STATION_ID}\",\n        f\"Winter 2024-25 date range: {winter_range} (both inclusive, 90 days)\",\n        f\"10-year average date range: {baseline_range}, both inclusive; \"\n        \"mean per calendar day (Dec 1 - Feb 28), Feb 29 excluded\",\n        f\"Station record: first date {first_dates[0]}, last date {last_dates[-1]}\",\n        f\"Station data covers both periods: {'yes' if covers_all else 'NO'}\",\n        \"\",\n    ]\n    for var, title, _, units in PANELS:\n        c = coverage[var]\n        s = stats[var]\n        lines.append(f\"{var} ({title}, {units}):\")\n        lines.append(f\"  winter 2024-25: {c['winter_days_present']} of \"\n                     f\"{c['winter_days_expected']} days present, \"\n                     f\"{c['winter_days_missing']} missing\")\n        lines.append(f\"  baseline: {c['baseline_days_present']} of \"\n                     f\"{c['baseline_days_expected']} days present, \"\n                     f\"{c['baseline_days_missing']} missing\")\n        lines.append(f\"  coverage of both periods confirmed: \"\n                     f\"{'yes' if c['covers_both'] else 'no'}\")\n        lines.append(f\"  winter 2024-25 mean: {s['winter_mean']:.2f} {units} \"\n                     f\"(over {s['winter_n']} of {s['n_days']} days observed)\")\n        lines.append(f\"  10-year mean: {s['base_mean']:.2f} {units} \"\n                     f\"(over {s['base_n']} of {s['n_days']} days with an average)\")\n        if var == \"PRCP\":\n            lines.append(f\"  season total winter 2024-25: {s['winter_total']:.1f} mm \"\n                         f\"(sum of {s['winter_n']} observed days)\")\n            lines.append(f\"  season total 10-year average: {s['base_total']:.1f} mm \"\n                         f\"(sum of the {s['base_n']} daily 10-year averages)\")\n        lines.append(\"\")\n    with open(outputs[\"output2\"], \"w\", encoding=\"utf-8\") as f:\n        f.write(\"\\n\".join(lines))\n    print(\"\\n\".join(lines), flush=True)\n    print(f\"Wrote summary to {outputs['output2']}\", flush=True)\n",
+        "dependencies": [
+          "pandas",
+          "matplotlib"
+        ],
+        "description": "Runs once after the three parallel per-variable instances finish. Read the three ranked comparison CSVs (rank 1 = PRCP, 2 = TMIN, 3 = TMAX) and the three ranked coverage JSONs. Make one figure with three panels (one per variable, top to bottom: PRCP, TMIN, TMAX), stacked vertically sharing the date x-axis (2024-12-01 to 2025-02-28), showing winter 2024-25 (solid line) vs the 10-year average (dashed line). Put the legend outside the plotting area so it never covers data: one figure-level legend placed to the right of the axes, saved with bbox_inches='tight'. Label temperature axes in \u00b0C (precipitation in mm): 'Precipitation (mm)', 'Min temperature (\u00b0C)', 'Max temperature (\u00b0C)'. Title names Corvallis, OR (GHCN USC00351862). State the exact date range used for winter 2024-25 (2024-12-01 to 2025-02-28) and for the 10-year average (winters 2014-15 to 2023-24, Dec 1 - Feb 28/29, 2014-12-01 to 2024-02-29) in a caption below the axes, and confirm the station's data covers both (from the coverage JSONs). Use a headless matplotlib backend (Agg), dpi 150, and write the figure as a PNG. Also write a short plain-text summary: the station, the exact date ranges, the station's first/last dates, per variable the present/missing day counts for each period and whether coverage is confirmed, and each variable's winter 2024-25 mean vs 10-year mean over the 90 days (for PRCP also the season totals in mm). Raise if any input is missing or empty.",
+        "inputs": [
+          {
+            "description": "The three per-variable comparison tables",
+            "kind": "file",
+            "name": "winter_comparison_{rank}.csv",
+            "read": null,
+            "type": "csv"
+          },
+          {
+            "description": "The three per-variable coverage records",
+            "kind": "file",
+            "name": "winter_coverage_{rank}.json",
+            "read": null,
+            "type": "json"
+          }
+        ],
+        "name": "plot_winter_comparison",
+        "origin_kind": "catalog",
+        "origin_name": "plot_weather_comparison",
+        "outputs": [
+          {
+            "description": "Three-panel figure",
+            "kind": "file",
+            "name": "corvallis_winter_comparison.png",
+            "read": null,
+            "type": "png"
+          },
+          {
+            "description": "Date ranges, coverage confirmation and summary statistics",
+            "kind": "file",
+            "name": "winter_comparison_summary.txt",
+            "read": null,
+            "type": "txt"
+          }
+        ],
+        "rank": 1,
+        "secrets": [],
+        "source": "adapt",
+        "tests": null,
+        "user_model_mode": null
+      }
+    ],
+    "presentation_assumptions": [
+      "panel layout -> three panels stacked vertically (PRCP, TMIN, TMAX), shared date x-axis",
+      "line styles -> winter 2024-25 solid line, 10-year average dashed line, for all three variables",
+      "legend -> one figure legend to the right of the axes; date ranges and coverage stated in a caption below",
+      "outputs -> PNG at 150 dpi plus a plain-text summary (date ranges, coverage, means; PRCP season totals)",
+      "data source -> https://www.ncei.noaa.gov/data/global-historical-climatology-network-daily/access/USC00351862.csv"
+    ],
+    "resolved_on": "2026-12-14"
+  },
+  "spec_sha256": "babae7974b173d9a279fcfc24f27b76b6e612fc041ca949b69f37deb7b5f4dd4",
+  "workflow_id": "corvallis-winter-weather-v1",
+  "workflow_name": "corvallis-winter-weather"
+}

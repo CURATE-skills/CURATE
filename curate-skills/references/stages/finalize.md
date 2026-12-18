@@ -4,9 +4,17 @@ The local stand-in for CURATE's post-run Workflow Deployment Agent (the original
 `save [functions|workflow|both]`, `orchestrator.py` 173-226 `_do_save`). v1 and v2 do not deploy.
 `spec.py …`, `catalog.py …`, `catalog_save.py …` are the script shorthand.
 
-The catalog has two layouts for now. `catalog_save.py` writes the verified functions to the new one,
-which reuse reads; `catalog.py` still writes the older one beside it, for the older catalog commands.
-A save does both.
+The catalog has two layouts for now. `catalog_save.py` writes the verified functions, and the workflow,
+to the new one, which reuse reads; `catalog.py` still writes the older one beside it, for the older
+catalog commands. A save does both.
+
+In the new layout a workflow version holds no code: its `uses.json` names the function version each step
+was saved as (with its code and interface hashes), and its `approved.json` is the project's without the
+code. So a workflow is saved only with **all** its functions, saved first: if one step is not saved (not
+verified, skipped, refused, or its save failed), nothing of the workflow is written, and the functions
+that were saved stay. Its version is the one Gate 4 published: if the catalog has that version already,
+with the same files and code, nothing is written; with other content (another project published the same
+ID) the save is refused and says which project it came from.
 
 A step reused from the catalog and still unchanged (its code and interface have the hashes of the
 version it came from) is **linked**: nothing is written, not even its description or keywords. A step
@@ -81,12 +89,14 @@ counts. (A run from before step images has a single "Image:" line: copy that one
    published (`workflow_id`), with its version folder, so the catalog and the project always agree;
    the catalog never numbers a workflow itself. A version already in the catalog is not stored
    twice (`already_in_catalog`).
-   For **Save functions** and **Save both**, then also `catalog_save.py save --session <session> --plan
-   <id>`, with the plan ID that was printed. If it says that something changed, print step 1's
-   content again and ask again. For any other problem tell the user what its `saved`, `failed` and
-   `not_tried` say; once the cause is gone the same steps can be run again (what was saved is kept).
-6. **Report** the ids stored and anything skipped, from both layouts (the new one's as
-   `<name>@v<N>`), then
+   Then also `catalog_save.py save --session <session> --plan <id>`, with the plan ID that was printed:
+   for **Save functions** as it is, for **Save workflow** and **Save both** with `--workflow` (it saves
+   the functions first, then the workflow). If it says that something changed, print step 1's content
+   again and ask again. For any other problem tell the user what its `saved`, `failed`, `not_tried` and
+   `workflow` (`reason`) say; once the cause is gone the same steps can be run again (what was saved is
+   kept).
+6. **Report** the ids stored and anything skipped, from both layouts (the new one's functions as
+   `<name>@v<N>`, its workflow as the workflow ID, saved or already there), then
    `spec.py set-stage --session <session> --stage done`. For a Pegasus run, include the images block
    verbatim (above). Mention that later runs using the same catalog folder can reuse these functions.
 

@@ -1,0 +1,16 @@
+{
+  "workflow_id": "corvallis-winter-weather-v1",
+  "version_hash": "150e852bcec8e6064a3acf0754eb0366db81eef08bc8096970a6111e31f08223",
+  "session": "20261213-200536-a649",
+  "mga": {
+    "download_ghcn_data": {
+      "status": "passed"
+    },
+    "compare_variable_to_average": {
+      "status": "passed"
+    },
+    "plot_winter_comparison": {
+      "status": "passed"
+    }
+  }
+}

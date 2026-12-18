@@ -93,6 +93,7 @@ read, and the next copy rewrites the file in this schema.
 | `catalog_answers` | Gate 5, written by `catalog_save.py set`: per step, the proposed or edited keywords (`keywords`, `by` `proposed` / `user`) and the answers about its name in the new catalog (`name`, `new_version`, `skip`). `code` is the hash of the code they are about: they no longer count when the step's code changes |
 | `catalog_sources` | written by `spec.py apply-candidates`: per step that came from a catalog function (reused, adapted, or kept from an earlier round with its origin), the version it came from as the catalog has it: `name`, `version`, `code_hash`, `spec_hash`. Gate 5 links a step that still has both hashes and writes nothing for it |
 | `catalog_functions` | written by `catalog_save.py save`: per step name, the function it is in the new catalog: `name` (differs from the step's if it was saved under another name), `version`, `code_hash`, `spec_hash` |
+| `catalog_workflow` | written by `catalog_save.py save --workflow`: the workflow version saved in the new catalog, or found there with the same files and code: `workflow_id`, `name`, `version`. Its `uses.json` is made from `catalog_functions` |
 | `enriched_basis`, `spec_basis`, `mga[n].basis`, `validation.spec_hash` | input hashes: what each result was built from, so a later stage can tell it is out of date |
 
 ## Files you write in `work/`
