@@ -4,8 +4,9 @@
 # ///
 """Gate 5: save a session's functions to the new catalog (catalog_store.py; step 13).
 
-Beside `catalog.py save-functions`, which still writes the older layout that reuse reads. Functions
-only: a workflow is not saved here yet.
+The layout reuse reads (catalog_reuse.py). `catalog.py save-functions` still writes the older layout
+beside it, for the older catalog commands, until that layout is removed. Functions only: a workflow is
+not saved here yet.
 
 Usage (prints JSON {"ok": ...}; exit 0 ok, 1 needs attention, 2 bad input):
   catalog_save.py plan --session S             what a save would do; writes nothing
@@ -17,10 +18,13 @@ F: {"keywords": {step: [word, ...]},           proposed for the steps in the pla
     "answers": {step: "new_version" | "skip" | {"name": other name}}}   to the plan's "questions"
 
 What happens to each step of the workflow:
-  skipped      no code, reused from the catalog, not verified, not a plain function, or the user said so
+  skipped      no code, not verified, not a plain function, or the user said so
+  linked       it came from the catalog (state "catalog_sources") and its code and interface still have
+               that version's hashes: nothing is written, not even its labels
   reuse        a version with this code and interface is there: no new version
-  new version  it is the same function: adapted from the one with this name, or from a workflow of the
-               same name, or the same code with another interface
+  new version  it is the same function: from the catalog function with this name (reused and changed, or
+               adapted: its catalog_id is name@v<N>), or from a workflow of the same name, or the same code
+               with another interface
   question     another function has this name, or the name is not lower case
 The answer to a question may be another name, in the catalog only: the step keeps its own.
 
@@ -40,11 +44,12 @@ import sys
 from pathlib import Path
 
 import catalog
+import catalog_reuse
 import catalog_search
 import function_hash
 import ids
 import runstate
-from catalog_store import CatalogUnavailable, DamagedVersion, Store, StoreError, check_name
+from catalog_store import CatalogUnavailable, DamagedVersion, Store, StoreError, check_name, stored_function
 from curate_models import FunctionSpec, WorkflowSpec
 from plain_contract import is_plain
 
@@ -89,13 +94,61 @@ def _why_same(store: Store, f: FunctionSpec, workflow_id: str | None) -> tuple[s
         except DamagedVersion:
             continue
     last, mine = versions[-1] if versions else None, _workflow_name(workflow_id)
-    if f.source == "adapt" and f.origin_kind == "catalog" and f.origin_name == f.name:
-        return "adapted from it", last
+    origin = catalog_reuse.parse(f.catalog_id)  # name@v<N>; an id of the older layout does not count
+    if origin and origin[1] and origin[0] == f.name:
+        if f.source == "adapt":
+            return f"adapted from {f.catalog_id}", last
+        changed = _changes(store, origin, f)  # reused as is, then changed in this workflow
+        return f"from {f.catalog_id}" + (f", changed here: {changed}" if changed else ""), last
     if mine and any(_workflow_name(v["meta"].get("workflow")) == mine for v in versions):
         return f"from the same workflow, {mine}", last
     if any(v["code"] == f.code for v in versions):
         return "the same code with another interface", last
     return None, last
+
+
+def _changes(store: Store, origin: tuple[str, int], f: FunctionSpec) -> str | None:
+    """What differs from the version `f` came from, in words; None if that version cannot be read."""
+    try:
+        got = store.get_function(*origin)
+    except StoreError:
+        return None
+    before = function_hash.interface({**stored_function(got["name"], got["spec"], got["meta"]), "code": got["code"]})
+    after = function_hash.interface(f)
+    out = ["code"] if got["code"] != (f.code or "") else []
+    for key in ("packages", "secrets"):
+        added = [x for x in after[key] if x not in before[key]]
+        gone = [x for x in before[key] if x not in after[key]]
+        if added or gone:
+            out.append(f"{key} " + " ".join([f"+ {x}" for x in added] + [f"− {x}" for x in gone]))
+    if after["ranked"] != before["ranked"]:
+        out.append("now ranked" if after["ranked"] else "no longer ranked")
+    for key in ("inputs", "outputs"):
+        if after[key] != before[key]:
+            out.append(key)
+    return ", ".join(out) or None
+
+
+def _linked(store: Store, node: FunctionSpec, state: dict) -> dict | None:
+    """The catalog version this step came from, if its code and interface still have that version's hashes
+    (in the hash formats it was saved with); None if not. DamagedVersion if that version was edited since."""
+    src = (state.get("catalog_sources") or {}).get(node.name)
+    if not isinstance(src, dict) or not {"name", "version", "code_hash", "spec_hash"} <= set(src):
+        return None
+    try:
+        same = (function_hash.code_hash(node.code or "", function_hash.format_of(src["code_hash"])) == src["code_hash"]
+                and function_hash.spec_hash(node, function_hash.format_of(src["spec_hash"])) == src["spec_hash"])
+    except (TypeError, ValueError):
+        return None
+    if not same:
+        return None
+    try:
+        store.get_function(src["name"], src["version"])
+    except DamagedVersion:
+        raise
+    except StoreError:  # deleted since: saved again by the usual rules
+        return None
+    return src
 
 
 def _one_line(text) -> str:
@@ -133,12 +186,22 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
     answers = _answers(state, node)
     for skip, reason in (
             (not (node.code or "").strip(), "no code"),
-            (node.source == "catalog", "reused from the catalog: not copied to the new layout for now"),
             (status not in catalog.VERIFIED_STATUSES, f"not verified (stub test: {status or 'not run'})"),
             (not is_plain(node.code), "not a plain function (older FaaSr style)"),
             (answers.get("skip"), "you chose not to save it")):
         if skip:
             return {**item, "reason": reason}
+    try:
+        src = _linked(store, node, state)
+    except DamagedVersion as e:
+        return {**item, "status": "refused", "reason": f"the version it came from cannot be used: {e}"}
+    if src:
+        # Linked: the version it came from, unchanged. Its labels are not touched, unlike a step saved or
+        # found again below (commit 4), whose description replaces the catalog's: the description a reused
+        # or adapted step has in the session may be an adaptation note, and a note is not a catalog
+        # description. Which description a save may write is settled at Gate 5 (step 13, commit 8).
+        return {**item, "status": "linked", "name": src["name"], "version": src["version"],
+                "reason": "unchanged from the catalog"}
 
     name = item["name"] = answers.get("name") or node.name
     another = ("Save under another name", {"name": "<the name the user gives>"})
@@ -229,6 +292,8 @@ def plan_lines(plan: dict) -> list[str]:
             out.append(f"{step} — **cannot be saved:** {i['reason']}")
         elif i["status"] == "ask":
             out.append(f"{step} — **needs your answer:** {i['question']}")
+        elif i["status"] == "linked":
+            out.append(f"{step} — {at}, reused unchanged: nothing to write")
         elif i["status"] == "reuse":
             out.append(f"{step} — already there as {at}: " + ("no new version, labels change" if i["changes_labels"] else "no change"))
         elif i["version"] == 1:
@@ -242,7 +307,7 @@ def plan_lines(plan: dict) -> list[str]:
 def preview_lines(state: dict) -> list[str]:
     """For Gate 5's preview (spec.save_preview)."""
     plan = make_plan(state)
-    return ["Functions in the new catalog layout (written beside the older one; not used for reuse yet):",
+    return ["Functions in the catalog (the layout reuse reads; the older layout is still written beside it):",
             *plan["lines"], "", f"Plan `{plan['plan']}`: if the catalog or your answers change after this, "
             "the save stops and shows a new plan."]
 
@@ -314,7 +379,7 @@ def save(session: Path, plan_id: str) -> dict:
         return {"ok": False, "error": "nothing was saved: the catalog, the session or the answers changed after the plan "
                                       f"{plan_id} was shown; show the new one first", **plan}
     nodes, store = {n.name: n for n in _nodes(state)}, _store(state)
-    todo = [i for i in plan["steps"] if i["status"] in ("save", "reuse")]
+    todo = [i for i in plan["steps"] if i["status"] in ("save", "reuse", "linked")]
     failed = [{"step": i["step"], "reason": i["reason"]} for i in plan["steps"] if i["status"] == "refused"]
     saved, stopped = [], None
 
@@ -339,7 +404,7 @@ def save(session: Path, plan_id: str) -> dict:
                     created = store.save_function(f, workflow=state.get("workflow_id") or "", keywords=i["keywords"],
                                                   relabel=True, expect=i["seen"])["created"]
                 saved.append({"step": i["step"], "name": i["name"], "version": i["version"], "created": created,
-                              "labels_changed": i["changes_labels"]})
+                              "labels_changed": i["changes_labels"], **({"linked": True} if i["status"] == "linked" else {})})
                 record(i)
             except CatalogUnavailable:
                 raise

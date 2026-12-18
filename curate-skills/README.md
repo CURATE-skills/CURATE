@@ -471,13 +471,14 @@ The monitor then follows the run, as for FaaSr, and Gate 5 comes after success.
 |---|---|---|---|
 | Catalog folder | `--catalog DIR` | `CURATE_CATALOG_DIR` | `~/.curate/catalog` |
 | Extra subagent attempts after a failed stub test | `--mga-retries N` | `CURATE_MGA_RETRIES` | `3` (`0` = original CURATE) |
+| How reuse searches the catalog: `wide` (names, descriptions, keywords, file names) or `keywords` | `--reuse-search MODE` | `CURATE_REUSE_SEARCH` | `wide` |
 | Monitor time | `--minutes N` (curate-monitor) | `CURATE_MONITOR_MINUTES` | `10` |
 | Deploy name suffix | `--name-suffix` (deploy.py) | `CURATE_DEPLOY_NAME_SUFFIX` | none: the deployment is named `<workflow-id>` |
 
 - A flag beats the environment variable, which beats the default.
 - `CURATE_DEPLOY_NAME_SUFFIX` and `CURATE_MONITOR_MINUTES` can also go in `~/.config/curate/.env`. The
   environment overrides it.
-- A session keeps the catalog folder and the attempts it started with. The monitor time is fixed when
+- A session keeps the catalog folder, the attempts and the search mode it started with. The monitor time is fixed when
   monitoring starts.
 
 Stub tests run every rank of a ranked step and require every declared output. They install the
@@ -485,7 +486,7 @@ function's packages in a separate uv environment (see "Known gap" in
 [How the images work](#3-how-the-images-work)).
 
 The plugin also declares Claude Code plugin settings (`catalog_dir`, `mga_retries`,
-`monitor_minutes`), but **they don't apply when the plugin is loaded with
+`reuse_search`, `monitor_minutes`), but **they don't apply when the plugin is loaded with
 `--plugin-dir`**, as above. Use the flags or environment variables.
 
 ## Where files live

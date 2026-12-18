@@ -28,7 +28,8 @@ renamed into place, so it is there completely or not at all; what a killed proce
 is removed by the next writer. Files of a version are read-only, folders are not (rm -rf works).
 Reading takes no lock and creates nothing.
 
-No command uses this yet: catalog.py and the older layout are still the ones in use.
+Used by Gate 5 (catalog_save.py) and the reuse stage (catalog_reuse.py). catalog.py still writes and reads
+the older layout for its own commands and for workflows, until those move here.
 Standard library only.
 """
 from __future__ import annotations

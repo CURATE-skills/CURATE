@@ -73,7 +73,7 @@ read, and the next copy rewrites the file in this schema.
 | Field | Meaning |
 |---|---|
 | `run_id`, `run_dir`, `project_dir`, `created` | identity (a session's id and folder; a run's own state has `kind` `execution` and `session`) |
-| `catalog_dir`, `mga_max_retries`, `stubtest_mode` | settings pinned at `init` (`stubtest_mode` is `strict` unless a developer sets `CURATE_STUBTEST_MODE=parity`; not a user setting) |
+| `catalog_dir`, `mga_max_retries`, `reuse_search`, `stubtest_mode` | settings pinned at `init` (`reuse_search`: `wide` or `keywords`, how reuse searches the catalog; missing in older sessions, which search `wide`. `stubtest_mode` is `strict` unless a developer sets `CURATE_STUBTEST_MODE=parity`; not a user setting) |
 | `user_request`, `user_models`, `context_files` | the sketch and attachments |
 | `stage`, `iteration`, `max_iterations` | where the run is (`skeleton`, `gate1`, `reuse`, `resolve`, `gate2`, `generate`, `gate3`, `emit`, `gate4`, `deploy`, `monitor`, `finalize`, `done`, `stopped`) and how many revision rounds were used |
 | `begun`, `stopped_from` | which stage was started (for resume); where a stopped run stopped |
@@ -91,6 +91,7 @@ read, and the next copy rewrites the file in this schema.
 | `enriched_spec`, `candidates`, `repairs` | MCA results and automatic repairs |
 | `mga`, `validation`, `history` | generation, emit and decision history. `validation` comes from the draft for a versioned run (`source` `draft`: the CWL validator, then each target's builder in memory, `faasr` and `pegasus`, each `{ok, error, problems}`; a refusing target does not fail validation, and Gate 4's "where it can run" uses these results). Runs from before phase 8 may still hold `bundle_dir` / `bundle_hash` (the old emit's bundle); nothing reads them, and a new stage entry clears them |
 | `catalog_answers` | Gate 5, written by `catalog_save.py set`: per step, the proposed or edited keywords (`keywords`, `by` `proposed` / `user`) and the answers about its name in the new catalog (`name`, `new_version`, `skip`). `code` is the hash of the code they are about: they no longer count when the step's code changes |
+| `catalog_sources` | written by `spec.py apply-candidates`: per step that came from a catalog function (reused, adapted, or kept from an earlier round with its origin), the version it came from as the catalog has it: `name`, `version`, `code_hash`, `spec_hash`. Gate 5 links a step that still has both hashes and writes nothing for it |
 | `catalog_functions` | written by `catalog_save.py save`: per step name, the function it is in the new catalog: `name` (differs from the step's if it was saved under another name), `version`, `code_hash`, `spec_hash` |
 | `enriched_basis`, `spec_basis`, `mga[n].basis`, `validation.spec_hash` | input hashes: what each result was built from, so a later stage can tell it is out of date |
 
@@ -103,7 +104,8 @@ read, and the next copy rewrites the file in this schema.
 `candidates.json`
 : array, one object per skeleton node: `{node, decision: cached|reuse|adapt|new, adapt_from,
   catalog_id, adaptation_notes, refined_description, updated_inputs, updated_outputs,
-  suggested_dependencies, required_secrets, user_model_mode?}`.
+  suggested_dependencies, required_secrets, user_model_mode?}`. `catalog_id` is a catalog function as
+  `name@v<N>` (any version it has), or a bare `name` for its latest version.
 
 `resolved.json`
 : a full WorkflowSpec: `{name, description, entry, folder, nodes: [{name, description, rank,

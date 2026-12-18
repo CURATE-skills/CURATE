@@ -29,6 +29,13 @@
       "required": false,
       "default": 3
     },
+    "reuse_search": {
+      "type": "string",
+      "title": "Reuse search",
+      "description": "How the reuse stage searches the catalog: wide (names, descriptions, keywords and file names; the default) or keywords (the keywords only). Empty means wide. A session keeps the mode it started with. CURATE_REUSE_SEARCH overrides this.",
+      "required": false,
+      "default": ""
+    },
     "monitor_minutes": {
       "type": "number",
       "title": "Monitor minutes",

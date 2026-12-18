@@ -59,7 +59,7 @@ approved, unsuperseded Gate 3 after the last Gate 2 approval is refused. The sum
 
 An imported file counts as approved (the history records `imported` with the file's sha256).
 `--review` stops at the gate before the stage instead (reuse → Gate 1, generate → Gate 2,
-emit → Gate 3). Every `init` flag works (`--catalog`, `--mga-retries`,
+emit → Gate 3). Every `init` flag works (`--catalog`, `--mga-retries`, `--reuse-search`,
 `--attach`, `--context`). Without a sketch, the request text is built from the spec's name and
 description; `--request-file` overrides it.
 
@@ -67,7 +67,7 @@ description; `--request-file` overrides it.
 |---|---|---|
 | skeleton | sketch `.txt`/`.md` | — |
 | reuse | `skeleton.json`, or a full WorkflowSpec (kept as a seed, I/O not stripped) | `--review` |
-| resolve | `skeleton.json` | `--candidates candidates.json` (required; catalog ids must exist in the run's catalog) |
+| resolve | `skeleton.json` | `--candidates candidates.json` (required; each `catalog_id`, `name@v<N>` or `name`, must be in the run's catalog) |
 | generate | complete WorkflowSpec (or a bundle's `spec.json`) | `--functions DIR`; `--existing-code keep\|rewrite\|ignore` (required whenever there is code); `--review` |
 | emit | WorkflowSpec with code for every node | `--functions DIR`, `--review` |
 | finalize | not supported (a bundle has no stub-test results) | use `--session` |

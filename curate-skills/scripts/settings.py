@@ -12,7 +12,8 @@ import os
 
 # plugin setting key -> its environment variable
 ENV = {"catalog_dir": "CURATE_CATALOG_DIR", "mga_retries": "CURATE_MGA_RETRIES",
-       "stubtest_mode": "CURATE_STUBTEST_MODE", "monitor_minutes": "CURATE_MONITOR_MINUTES"}
+       "stubtest_mode": "CURATE_STUBTEST_MODE", "monitor_minutes": "CURATE_MONITOR_MINUTES",
+       "reuse_search": "CURATE_REUSE_SEARCH"}
 
 NOT_FILLED = "default (plugin setting not filled in)"
 

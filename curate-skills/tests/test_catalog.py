@@ -110,7 +110,7 @@ def test_save_functions_rules_and_metadata(tmp_path):
     res = catalog.save_functions(cat, spec, {}, only_verified=False)
     assert [s["name"] for s in res["stored"]] == ["split_words", "map_words"]
     reasons = {s["name"]: s["reason"] for s in res["skipped"]}
-    assert reasons == {"no_code_yet": "no code", "reused_one": "already in catalog"}
+    assert reasons == {"no_code_yet": "no code", "reused_one": "reused from the catalog: not copied into the older layout"}
 
     stored_id = res["stored"][0]["id"]
     on_disk = json.loads((tmp_path / "functions" / f"{stored_id}.json").read_text())

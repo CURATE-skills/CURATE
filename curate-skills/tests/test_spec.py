@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import catalog
+import catalog_store
 import spec as S
 from conftest import call, ok
 from runstate import spec_hash
@@ -128,16 +129,18 @@ def test_approve_gate1_prior_spec_rules(make_run, capsys):
 
 # ── candidates ──
 
+SPLIT_TEXT = FunctionSpec(
+    name="split_text", description="split text into chunks",
+    inputs=[IOSpec(name="words.txt")], outputs=[IOSpec(name="chunk_{rank}.txt")],
+    dependencies=["numpy"], secrets=["TOKEN"], rank=9,
+    code="def main(inputs, outputs, params):\n    pass  # split_text\n")
+
+
 @pytest.fixture
 def seeded_catalog(tmp_path):
-    cat = catalog.Catalog(tmp_path / "catalog")
-    e = CatalogEntry(function_spec=FunctionSpec(
-        name="split_text", description="split text into chunks",
-        inputs=[IOSpec(name="words.txt")], outputs=[IOSpec(name="chunk_{rank}.txt")],
-        dependencies=["os", "numpy"], secrets=["TOKEN"], rank=9,
-        code="def main(inputs, outputs, params):\n    pass  # split_text\n"))
-    cat.save_function(e)
-    return e.id
+    """The run's catalog (make_run uses tmp_path/catalog) with split_text@v1, in the layout reuse reads."""
+    catalog_store.Store(tmp_path / "catalog").save_function(SPLIT_TEXT)
+    return "split_text@v1"
 
 
 def test_candidate_mapping(make_run, capsys, seeded_catalog):
@@ -206,11 +209,9 @@ def test_old_style_cached_code_is_regenerated_not_reused(make_run, capsys):
 
 
 def test_old_style_catalog_hit_is_regenerated_not_reused(make_run, capsys, tmp_path):
-    cat = catalog.Catalog(tmp_path / "catalog")
-    e = CatalogEntry(function_spec=FunctionSpec(name="split_text", code=FAASR_STYLE))
-    cat.save_function(e)
+    catalog_store.Store(tmp_path / "catalog").save_function(FunctionSpec(name="split_text", code=FAASR_STYLE))
     run = approved_run(make_run, capsys)
-    cands = [{"node": "split_words", "decision": "reuse", "catalog_id": e.id},
+    cands = [{"node": "split_words", "decision": "reuse", "catalog_id": "split_text"},
              {"node": "map_words", "decision": "new"}, {"node": "reduce_counts", "decision": "new"}]
     code, out = call(S, ["apply-candidates", "--session", str(run), "--json", write(run, "candidates.json", cands)], capsys)
     assert code == 0, out
@@ -371,7 +372,8 @@ def test_gate4_requires_validation_and_reports_reuse(make_run, capsys):
     s["draft_dir"] = emit.write_draft(e2, run)["dir"]
     (run / "state.json").write_text(json.dumps(s))
     code, out = call(S, ["approve", "--session", str(run), "--gate", "4", "--on-duplicate", "keep"], capsys)
-    assert code == 0 and out["reused_catalog_ids"] == ["c1"] and out["stage"] == "finalize"
+    assert code == 0 and out["stage"] == "finalize"
+    assert "reused_catalog_ids" not in out  # usage is not counted at Gate 4 (step 13: from uses.json, commit 6)
     assert out["workflow_id"] == "w-v1"  # the spec's name; the draft's content is published under it
 
 
@@ -379,15 +381,17 @@ def test_show_and_prompt_context(make_run, capsys, seeded_catalog):
     run, _ = resolved_run(make_run, capsys, seeded_catalog)
     code, out = call(S, ["show", "--session", str(run), "--gate", "2"], capsys)
     md = out["markdown"]
-    assert "[catalog] ← [catalog] split_text" in md and "map_words ×3" in md and "- `words.txt` — " in md
+    assert "[catalog] ← [catalog] split_text@v1" in md and "map_words ×3" in md and "- `words.txt` — " in md
     # no target yet: neither S3 nor a folder in the wording (Gate 4 chooses the target)
     gate2 = md.split("Files you must provide before a run")[1].split("###")[0]
     assert "(where they go depends on the target chosen at Gate 4):" in gate2
     assert "S3" not in gate2 and "workflow_data/" not in gate2
     code, ctx = call(S, ["prompt-context", "--session", str(run), "--stage", "mca"], capsys)
     node = next(n for n in ctx["nodes"] if n["name"] == "split_text")
-    # one-entry catalog: the inherited BM25 quirk returns no matches (see test_catalog)
-    assert node["catalog_matches"] == [] and node["catalog_query"].startswith("split text")
+    # BM25Plus (catalog_search): a one-function catalog finds it
+    assert node["catalog_matches"] == ["[split_text@v1] split_text: split text into chunks | inputs=['words.txt'] "
+                                       "| outputs=['chunk_{rank}.txt'] | versions: 1"]
+    assert node["catalog_query"].startswith("split text") and ctx["reuse_search"] == "wide"
     assert "Original user request (verbatim): count words" in ctx["workflow_context"]
     code, ctx = call(S, ["prompt-context", "--session", str(run), "--stage", "resolve"], capsys)
     assert "[CATALOG]" in ctx["fca_candidates"]

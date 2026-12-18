@@ -67,7 +67,7 @@ Arguments: `$ARGUMENTS`
   and `spec.py import --stage skeleton --from <that file>`.
 
 With `import` or `start`, always add `--config-catalog-dir '${user_config.catalog_dir}'
---config-mga-retries '${user_config.mga_retries}'`
+--config-mga-retries '${user_config.mga_retries}' --config-reuse-search '${user_config.reuse_search}'`
 in single quotes exactly as written (one that still reads `${user_config…}` was not filled in: pass it
 unchanged, the script uses the default; never turn it into a name or a value), and map `--catalog` → `--catalog-dir`, `--attach` →
 `--user-model`, `--context` → `--context-file`. Tell the user the session id (for `--start-at deploy`, the

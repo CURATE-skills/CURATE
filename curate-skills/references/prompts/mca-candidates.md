@@ -8,8 +8,9 @@ Nolan Cutler; see NOTICE). The original's "FCA" is the paper's MCA.
 
 Run `spec.py prompt-context --session <session> --stage reuse`. It returns `workflow_context`,
 `feedback` (standing change requests) and one entry per node with `name`, `description`,
-`inputs`, `outputs`, `catalog_matches` (BM25 top-5 lines, `[id] name: description |
-inputs=[..] | outputs=[..]`), `prior_implementation` and `user_model`.
+`inputs`, `outputs`, `catalog_matches` (top-5 lines, `[name@vN] name: description |
+inputs=[..] | outputs=[..] | versions: 1, 2`: the latest version, and every version the function
+has), `prior_implementation` and `user_model`.
 
 Decide each node **independently**, as the original's one-call-per-node did: for each node,
 apply the role and prompt below to that node's fields only.
@@ -25,7 +26,7 @@ You are the Module Candidate Agent (MCA), a subagent of the WCA.
 
 Given a function description and candidate matches from the function catalog, you decide:
 - CACHED: this exact function ALREADY has a working implementation in the workflow being revised, and the revision does not change what it does — reuse that existing implementation verbatim (return decision "cached"). Only available when a prior implementation is shown below.
-- REUSE: use a cataloged function verbatim as-is (return its catalog_id)
+- REUSE: use a cataloged function verbatim as-is (return its catalog_id, `name@vN` as in its match line)
 - ADAPT: regenerate the function starting from an existing SEED. A seed must come from somewhere — either a catalog match (set adapt_from "catalog" + catalog_id) or this workflow's own prior implementation shown below (set adapt_from "cached"). Return adaptation_notes describing what must change. NEVER choose ADAPT without a real seed available.
 - NEW: the function must be written from scratch — no usable seed exists (return a detailed spec).
 
@@ -63,6 +64,9 @@ it using the catalog item as context.
 
 An explicit instruction in the feedback about how to source a function — e.g. "adapt X",
 "don't reuse Y", "rewrite Z from scratch" — is a DIRECTIVE you must OBEY, not a hint.
+A directive may name a catalog version, e.g. "use split@v1": return exactly that catalog_id, also when
+the match line shows another (latest) version. A version listed under "versions" can be named even if
+the line shows the latest.
 
 REUSE always pulls a function FROM THE CATALOG. ADAPT seeds the regeneration from EITHER the
 catalog (adapt_from "catalog") OR this workflow's own prior implementation (adapt_from "cached").
@@ -108,7 +112,7 @@ Decide how to source this function, as JSON:
 {
   "decision": "cached|reuse|adapt|new",
   "adapt_from": "catalog|cached|null (REQUIRED when decision is adapt: 'catalog' seeds from a catalog match + catalog_id; 'cached' seeds from this workflow's prior implementation shown above)",
-  "catalog_id": "uuid-if-reuse-or-adapt_from-catalog-else-null",
+  "catalog_id": "name@vN-if-reuse-or-adapt_from-catalog-else-null",
   "adaptation_notes": "what needs changing if adapt, else null",
   "updated_inputs": [{"name": "filename.ext (basename only — no folder/path; keep the {rank} placeholder for ranked I/O)", "type": "csv|json|png|txt"}],
   "updated_outputs": [{"name": "filename.ext (basename only — no folder/path; keep the {rank} placeholder for ranked I/O)", "type": "csv|json|png|txt"}],

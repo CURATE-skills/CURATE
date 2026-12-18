@@ -171,14 +171,13 @@ def test_labels_edited_by_hand_are_kept(session, capsys):
 
 
 @pytest.mark.parametrize("node, status, reason", [
-    (fn(source="catalog"), "reused", "reused from the catalog: not copied to the new layout for now"),
     (fn(code=None), "passed", "no code"),
     (fn(), "failed", "not verified (stub test: failed)"),
     (fn(), "external_only", "not verified (stub test: external_only)"),
     (fn(), "reused_failed", "not verified (stub test: reused_failed)"),
     (fn(), None, "not verified (stub test: not run)"),
     (fn(code="def split(folder, input1, output1):\n    faasr_get_file()\n"), "passed", "not a plain function (older FaaSr style)"),
-], ids=["reused", "no-code", "failed", "external-only", "reused-failed", "not-run", "faasr-style"])
+], ids=["no-code", "failed", "external-only", "reused-failed", "not-run", "faasr-style"])
 def test_what_is_skipped(session, capsys, node, status, reason):
     run = session(node, fn("other"), statuses={"split": status})
     p = plan(run, capsys)
@@ -200,7 +199,8 @@ def other(**kw) -> FunctionSpec:
 
 
 @pytest.mark.parametrize("node, workflow_id, why", [
-    (other(source="adapt", origin_kind="catalog", origin_name="split"), "genome-v1", "adapted from it"),
+    (other(source="adapt", origin_kind="catalog", origin_name="split", catalog_id="split@v1"), "genome-v1",
+     "adapted from split@v1"),
     (other(), "word-count-v7", "from the same workflow, word-count"),
     (fn(dependencies=["numpy"]), "genome-v1", "the same code with another interface"),
 ])
@@ -212,7 +212,10 @@ def test_the_same_function_is_the_next_version_without_a_question(session, capsy
 
 @pytest.mark.parametrize("node, workflow_id", [
     (other(), "genome-v1"), (other(), None), (other(), "word-count-2-v1"),
-    (other(source="adapt", origin_kind="catalog", origin_name="cut"), "genome-v1"),
+    (other(source="adapt", origin_kind="catalog", origin_name="cut", catalog_id="cut@v1"), "genome-v1"),
+    # an entry of the older layout is not the catalog function with this name (step 13, commit 5, Q2)
+    (other(source="adapt", origin_kind="catalog", origin_name="split",
+           catalog_id="6b447849-0000-4000-8000-000000000000"), "genome-v1"),
     (other(source="adapt", origin_kind="cache", origin_name="split"), "genome-v1")])
 def test_another_function_with_the_name_is_a_question(session, capsys, node, workflow_id):
     first = session(fn())

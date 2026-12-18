@@ -239,9 +239,13 @@ def save_functions(cat: Catalog, spec: WorkflowSpec, state: dict, only_verified:
             skipped.append({"name": node.name, "reason": "not a plain function (older FaaSr style): "
                                                           "only plain main(inputs, outputs, params) code is stored"})
             continue
-        # Only new/adapted implementations enter the catalog. Verbatim catalog reuse
-        # is already there; byte-identical code (cached copies, re-saves) is skipped.
-        if node.source == "catalog" or node.code.strip() in existing_codes:
+        # Only new/adapted implementations enter this older layout. A verbatim reuse
+        # came from the new catalog layout and is not copied here; byte-identical
+        # code (cached copies, re-saves) is skipped.
+        if node.source == "catalog":
+            skipped.append({"name": node.name, "reason": "reused from the catalog: not copied into the older layout"})
+            continue
+        if node.code.strip() in existing_codes:
             skipped.append({"name": node.name, "reason": "already in catalog"})
             continue
         entry = CatalogEntry(

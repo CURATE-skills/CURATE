@@ -62,6 +62,8 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
 import catalog as catalog_mod
+import catalog_reuse
+import catalog_store
 from cwl import base as BASE  # noqa: E402  (the workflow's base image)
 from curate_models import (
     ContextFile,
@@ -81,6 +83,8 @@ from runstate import node_basis, obj_hash, spec_hash
 
 SCHEMA_VERSION = 2
 DEFAULT_MGA_RETRIES = 3
+REUSE_SEARCH_MODES = ("wide", "keywords")  # catalog_search.MODES
+DEFAULT_REUSE_SEARCH = "wide"
 DEFAULT_STUBTEST_MODE = "strict"
 STUBTEST_MODES = ("strict", "parity")
 DEFAULT_MAX_ITERATIONS = 5
@@ -190,6 +194,27 @@ def _retries(v: str) -> int:
     return n
 
 
+def _search_mode(v: str) -> str:
+    v = v.strip().lower()
+    if v not in REUSE_SEARCH_MODES:
+        raise ValueError(f"must be one of {', '.join(REUSE_SEARCH_MODES)}")
+    return v
+
+
+def reuse_search(flag, config) -> tuple[str, str]:
+    """How reuse searches the catalog: wide (default) or keywords. Pinned in the session at init."""
+    return resolve_setting(flag, "CURATE_REUSE_SEARCH", config, DEFAULT_REUSE_SEARCH, _search_mode)
+
+
+def reuse_search_of(s: dict) -> str:
+    """The session's search mode; sessions from before the setting search wide."""
+    return s.get("reuse_search") or DEFAULT_REUSE_SEARCH
+
+
+def reuse_store(s: dict) -> "catalog_store.Store":
+    return catalog_store.Store(Path(s["catalog_dir"]).expanduser())
+
+
 def stubtest_mode() -> tuple[str, str]:
     """strict, unless a developer sets CURATE_STUBTEST_MODE=parity (the original CURATE's
     behaviour, kept for comparisons). Not a user setting: no flag, no plugin setting."""
@@ -260,6 +285,7 @@ def _new_run(args, request: str, run_id_hint: str = "") -> tuple[Path, dict, dic
     retries, retries_source = resolve_setting(
         args.mga_retries, "CURATE_MGA_RETRIES", args.config_mga_retries, DEFAULT_MGA_RETRIES, _retries)
     mode, mode_source = stubtest_mode()
+    search, search_source = reuse_search(getattr(args, "reuse_search", None), getattr(args, "config_reuse_search", None))
 
     import ids  # run IDs are YYYYMMDD-HHMMSS-<4 hex> (CWL IR brief, "Workflow and run IDs")
     run_id = ids.new_run_id()
@@ -277,6 +303,7 @@ def _new_run(args, request: str, run_id_hint: str = "") -> tuple[Path, dict, dic
         "catalog_dir": str(catalog_dir),
         "mga_max_retries": retries,
         "stubtest_mode": mode,
+        "reuse_search": search,
         "user_request": request,
         "user_models": [m.model_dump() for m in user_models],
         "context_files": [c.model_dump() for c in context_files],
@@ -311,6 +338,7 @@ def _new_run(args, request: str, run_id_hint: str = "") -> tuple[Path, dict, dic
             "settings": shown_settings({
                 "catalog_dir": {"value": str(catalog_dir), "source": catalog_source},
                 "mga_max_retries": {"value": retries, "source": retries_source},
+                "reuse_search": {"value": search, "source": search_source},
                 "stubtest_mode": {"value": mode, "source": mode_source}}),
             "user_models": [m.name for m in user_models],
             "context_files": [c.name for c in context_files]}
@@ -410,6 +438,7 @@ def cmd_status(args) -> dict:
             "stage": s["stage"], "iteration": s.get("iteration"),
             "max_iterations": s.get("max_iterations"), "catalog_dir": s.get("catalog_dir"),
             "mga_max_retries": s.get("mga_max_retries"), "stubtest_mode": s.get("stubtest_mode"),
+            "reuse_search": reuse_search_of(s),
             "workflow": spec.name if spec else None,
             "nodes": [n.name for n in spec.nodes] if spec else [],
             "mga": {k: v.get("status") for k, v in (s.get("mga") or {}).items()},
@@ -522,7 +551,13 @@ def cmd_prompt_context(args) -> dict:
         prior = {n.name: n for n in (spec_of(s.get("prior_spec")).nodes if s.get("prior_spec") else [])
                  if n.code}
         user_models = {m["name"]: m for m in s["user_models"]}
-        cat = catalog_mod.Catalog(Path(s["catalog_dir"]))
+        store, mode, warnings = reuse_store(s), reuse_search_of(s), []
+        try:
+            note = catalog_reuse.catalog_note(store)
+            matches = {n.name: catalog_reuse.search_lines(store, catalog_mod.node_query(n), args.k, mode, warnings)
+                       for n in spec.nodes}
+        except catalog_store.StoreError as e:  # a newer format, or a folder that cannot be read
+            raise InputError(f"the catalog {store.root} cannot be searched: {e}") from e
         nodes = []
         for n in spec.nodes:
             p = prior.get(n.name)
@@ -531,8 +566,7 @@ def cmd_prompt_context(args) -> dict:
                 "inputs": [{"name": i.name, "type": i.type} for i in n.inputs],
                 "outputs": [{"name": o.name, "type": o.type} for o in n.outputs],
                 "catalog_query": catalog_mod.node_query(n),
-                "catalog_matches": [catalog_mod.hit_json(sc, e)["line"]
-                                    for sc, e in cat.search(catalog_mod.node_query(n), args.k)],
+                "catalog_matches": matches[n.name],
                 "prior_implementation": None if p is None else {
                     "description": p.description, "inputs": [i.name for i in p.inputs],
                     "outputs": [o.name for o in p.outputs]},
@@ -540,7 +574,8 @@ def cmd_prompt_context(args) -> dict:
             })
         return {"ok": True, "stage": "mca", "workflow_context": ctx or "(not specified)",
                 "feedback": accumulated_feedback(s, include_code_feedback=True),
-                "catalog_dir": s["catalog_dir"], "nodes": nodes}
+                "catalog_dir": s["catalog_dir"], "reuse_search": mode,
+                "catalog_note": note, "catalog_warnings": list(dict.fromkeys(warnings)), "nodes": nodes}
 
     # resolve
     enriched = s.get("enriched_spec")
@@ -851,8 +886,10 @@ def _uniq(*sources) -> list[str]:
 
 
 def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
-                user_model: Optional[dict], cat: catalog_mod.Catalog, notes: list[str]) -> FunctionSpec:
-    """Map one MCA decision onto a node."""
+                user_model: Optional[dict], store: "catalog_store.Store", notes: list[str],
+                missing: Optional[list[str]] = None) -> FunctionSpec:
+    """Map one MCA decision onto a node. A catalog function is read from the new layout by name@version
+    (catalog_reuse.load); one that cannot be read makes the step new, with a note (and in `missing`)."""
     if user_model is not None:
         mode = result.get("user_model_mode") or "verbatim"
         if mode not in ("verbatim", "adapt"):
@@ -872,7 +909,7 @@ def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
         # Older, FaaSr-style code is never reused verbatim: it seeds a regeneration instead.
         notes.append(f"{node.name}: the cached code is in the older FaaSr style → adapt (regenerated as a "
                      "plain function from it)")
-        return prior.model_copy(update={"source": "adapt", "catalog_id": None, "rank": node.rank,
+        return prior.model_copy(update={"source": "adapt", "rank": node.rank,
                                         "origin_kind": "cache", "origin_name": prior.name})
     if decision == "cached" and has_prior:
         return prior.model_copy(update={"source": "cached", "rank": node.rank,
@@ -881,7 +918,8 @@ def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
         notes.append(f"{node.name}: 'cached' chosen but no prior implementation exists → new")
 
     if decision == "adapt" and has_prior and (adapt_from == "cached" or not result.get("catalog_id")):
-        updates = {"source": "adapt", "catalog_id": None, "origin_kind": "cache",
+        # catalog_id stays: a step adapted from a catalog function, revised again, still descends from it
+        updates = {"source": "adapt", "origin_kind": "cache",
                    "origin_name": prior.name, "rank": node.rank,
                    "description": result.get("adaptation_notes") or result.get("refined_description")
                    or prior.description}
@@ -893,22 +931,28 @@ def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
 
     if decision in ("reuse", "adapt"):
         catalog_id = result.get("catalog_id")
-        entry = cat.functions.get(catalog_id) if catalog_id else None
-        if entry is None:
-            notes.append(f"{node.name}: catalog_id {catalog_id!r} not in catalog → new")
-        else:
+        try:
+            entry, rec = catalog_reuse.load(store, catalog_id)
+        except catalog_reuse.CannotReuse as e:
+            entry = None
+            notes.append(f"{node.name}: {e} → new")
+            if missing is not None:
+                missing.append(f"{node.name}: {e}")
+        if entry is not None:
             source = "adapt" if decision == "adapt" else "catalog"
-            if source == "catalog" and not is_plain(entry.function_spec.code):
-                # A catalog entry not yet migrated (migrate_catalog.py) is never reused verbatim.
+            if source == "catalog" and not is_plain(entry.code):
+                # Older-style code is never reused verbatim.
                 source = "adapt"
-                notes.append(f"{node.name}: catalog function {entry.function_spec.name} is in the older FaaSr "
+                notes.append(f"{node.name}: catalog function {entry.name} is in the older FaaSr "
                              "style → adapt (regenerated as a plain function from it)")
             updates = {
-                "source": source, "catalog_id": catalog_id, "origin_kind": "catalog",
-                "origin_name": entry.function_spec.name,
-                "description": result.get("adaptation_notes") or entry.function_spec.description,
-                "secrets": _uniq(entry.function_spec.secrets, result.get("required_secrets")),
-                "dependencies": clean_dependencies(entry.function_spec.dependencies),
+                "source": source, "catalog_id": catalog_reuse.label(rec["name"], rec["version"]),
+                "origin_kind": "catalog", "origin_name": entry.name,
+                "description": result.get("adaptation_notes") or entry.description,
+                "secrets": _uniq(entry.secrets, result.get("required_secrets")),
+                # reused as is: exactly the packages stored with it, so its interface is unchanged
+                "dependencies": list(entry.dependencies) if source == "catalog"
+                else clean_dependencies(entry.dependencies),
                 "rank": node.rank,  # rank is topology (from the skeleton), not the catalog item
             }
             if source == "adapt":
@@ -917,7 +961,7 @@ def decide_node(node: FunctionSpec, result: dict, prior: Optional[FunctionSpec],
                     updates["inputs"] = ins
                 if (outs := _coerce_iospecs(result.get("updated_outputs"))) is not None:
                     updates["outputs"] = outs
-            return entry.function_spec.model_copy(update=updates)
+            return entry.model_copy(update=updates)
     elif decision not in ("new", "cached"):
         notes.append(f"{node.name}: unknown decision {decision!r} → new")
 
@@ -971,6 +1015,27 @@ def candidate_summary(n: FunctionSpec) -> dict:
             "secrets": n.secrets or []}
 
 
+def catalog_sources(spec: WorkflowSpec, store: "catalog_store.Store", earlier: dict, notes: list[str]) -> dict:
+    """{step: record} for each step that came from a catalog function (catalog_reuse.record): what Gate 5
+    compares the step with, to link it unchanged. Read from the catalog now; a step that kept its origin
+    from an earlier round (cached, or adapted again) keeps the record it had if the version is gone."""
+    earlier_by_id = {catalog_reuse.label(r["name"], r["version"]): r for r in earlier.values()
+                     if isinstance(r, dict) and {"name", "version"} <= set(r)}
+    out = {}
+    for n in spec.nodes:
+        parsed = catalog_reuse.parse(n.catalog_id)
+        if parsed is None or parsed[1] is None:  # none, or an id of the older layout
+            continue
+        try:
+            out[n.name] = catalog_reuse.load(store, n.catalog_id)[1]
+        except catalog_reuse.CannotReuse as e:
+            if n.catalog_id in earlier_by_id:
+                out[n.name] = earlier_by_id[n.catalog_id]
+            else:
+                notes.append(f"{n.name}: its origin {n.catalog_id} cannot be read ({e}); Gate 5 saves it by the usual rules")
+    return out
+
+
 def cmd_apply_candidates(args) -> dict:
     session = Path(args.session)
     s = load_state(session)
@@ -993,17 +1058,22 @@ def cmd_apply_candidates(args) -> dict:
     prior = {n.name: n for n in (spec_of(s.get("prior_spec")).nodes if s.get("prior_spec") else [])
              if n.code}
     user_models = {m["name"]: m for m in s["user_models"]}
-    cat = catalog_mod.Catalog(Path(s["catalog_dir"]))
+    store = reuse_store(s)
+    try:
+        store.check_format()
+    except catalog_store.StoreError as e:
+        raise InputError(f"the catalog {store.root} cannot be read: {e}") from e
     notes: list[str] = []
-    enriched = [decide_node(n, by_node[n.name], prior.get(n.name), user_models.get(n.name), cat, notes)
+    unknown: list[str] = []
+    enriched = [decide_node(n, by_node[n.name], prior.get(n.name), user_models.get(n.name), store, notes, unknown)
                 for n in spec.nodes]
     log: list[str] = []
-    unknown = [n for n in notes if "not in catalog" in n]
     if unknown and getattr(args, "strict", False):
         raise InputError("candidates name catalog entries that are not in this session's catalog "
                          f"({s['catalog_dir']}): {unknown}")
     with_candidates = apply_renames(spec, enriched, log)
     summary = [candidate_summary(n) for n in with_candidates.nodes]
+    s["catalog_sources"] = catalog_sources(with_candidates, store, s.get("catalog_sources") or {}, notes)
     s["enriched_spec"] = dump(with_candidates)
     s["enriched_basis"] = spec_hash(s["spec"])
     s["candidates"] = summary
@@ -1011,7 +1081,7 @@ def cmd_apply_candidates(args) -> dict:
     s["stage"] = "resolve"
     s["begun"] = None
     save_state(session, s)
-    return {"ok": True, "candidates": [{k: c[k] for k in ("name", "source", "user_model_mode",
+    return {"ok": True, "candidates": [{k: c[k] for k in ("name", "source", "user_model_mode", "catalog_id",
                                                           "origin_kind", "origin_name")} for c in summary],
             "notes": notes, "repairs": log}
 
@@ -1024,9 +1094,12 @@ def merge_resolved(resolved: WorkflowSpec, enriched_nodes: list[FunctionSpec]) -
     for node in resolved.nodes:
         c = by_name.get(node.name, node)
         if c.source in ("catalog", "cached"):
+            # Packages: the step's own (for a catalog function, exactly those stored with it). Only a step
+            # that has none takes resolve's list; for a catalog function that is a change (Gate 5: new version).
+            deps = list(c.dependencies) if c.source == "catalog" and c.dependencies else \
+                clean_dependencies(c.dependencies or node.dependencies)
             update = {"source": c.source, "catalog_id": c.catalog_id, "origin_kind": c.origin_kind,
-                      "origin_name": c.origin_name, "code": c.code,
-                      "dependencies": clean_dependencies(c.dependencies or node.dependencies),
+                      "origin_name": c.origin_name, "code": c.code, "dependencies": deps,
                       "secrets": c.secrets, "inputs": c.inputs or node.inputs,
                       "outputs": c.outputs or node.outputs}
         elif c.source in ("adapt", "user_provided"):
@@ -1351,14 +1424,11 @@ def cmd_approve(args) -> dict:
     save_state(session, s)
     out = {"ok": True, "stage": s["stage"]}
     if g == 4:
-        spec = spec_of(s["spec"])
         out["deploy"] = s["deploy_choice"]
         out.update({k: s.get(k) for k in ("workflow_id", "workflow_version", "version_dir")})
         if s.get("version_reused"):
             out["version_reused"] = True
-        out["next_skill"] = next_skill(s)
-        out["reused_catalog_ids"] = sorted({n.catalog_id for n in spec.nodes
-                                            if n.catalog_id and n.source in ("catalog", "adapt")})
+        out["next_skill"] = next_skill(s)  # usage is not counted here: commit 6 derives it from uses.json
     return out
 
 
@@ -1845,13 +1915,14 @@ GATE_OWNER = {1: "skeleton", 2: "resolve", 3: "generate", 4: "emit"}
 # Fields copied from the approval snapshot (besides spec), per start point.
 START_COPY = {
     "reuse": (),
-    "resolve": ("enriched_spec", "enriched_basis", "spec_basis", "candidates"),
-    "generate": ("enriched_spec", "spec_basis"),
-    "emit": ("enriched_spec", "spec_basis", "mga"),
-    "finalize": ("enriched_spec", "spec_basis", "mga", "validation", "draft_dir", "draft_spec_hash") + VERSION_OUTPUTS,
+    "resolve": ("enriched_spec", "enriched_basis", "spec_basis", "candidates", "catalog_sources"),
+    "generate": ("enriched_spec", "spec_basis", "catalog_sources"),
+    "emit": ("enriched_spec", "spec_basis", "mga", "catalog_sources"),
+    "finalize": ("enriched_spec", "spec_basis", "mga", "validation", "draft_dir", "draft_spec_hash",
+                 "catalog_sources") + VERSION_OUTPUTS,
 }
 INIT_FLAGS = ("user_model", "context_file", "catalog_dir", "config_catalog_dir", "mga_retries",
-              "config_mga_retries", "project_dir")
+              "config_mga_retries", "reuse_search", "config_reuse_search", "project_dir")
 
 
 def _find_run(ref: str, project: Path) -> Path:
@@ -2181,8 +2252,10 @@ def _preview_settings(args) -> dict:
     retries, r_src = resolve_setting(args.mga_retries, "CURATE_MGA_RETRIES", args.config_mga_retries,
                                      DEFAULT_MGA_RETRIES, _retries)
     mode, m_src = stubtest_mode()
+    search, s_src = reuse_search(getattr(args, "reuse_search", None), getattr(args, "config_reuse_search", None))
     return shown_settings({"catalog_dir": {"value": str(cat), "source": cat_src},
                            "mga_max_retries": {"value": retries, "source": r_src},
+                           "reuse_search": {"value": search, "source": s_src},
                            "stubtest_mode": {"value": mode, "source": m_src}})
 
 
@@ -2680,7 +2753,8 @@ def _origin(n: FunctionSpec) -> str:
     if n.source == "user_provided" and n.user_model_mode:
         tag = f"[User Provided Model — {n.user_model_mode}]"
     if n.origin_kind:
-        tag += f" ← [{n.origin_kind}] {n.origin_name}"
+        new_style = n.origin_kind == "catalog" and (p := catalog_reuse.parse(n.catalog_id)) and p[1]
+        tag += f" ← [{n.origin_kind}] {n.catalog_id if new_style else n.origin_name}"
     return tag
 
 
@@ -3264,6 +3338,8 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("--config-catalog-dir")
         q.add_argument("--mga-retries")
         q.add_argument("--config-mga-retries")
+        q.add_argument("--reuse-search", help="how reuse searches the catalog: wide (default) or keywords")
+        q.add_argument("--config-reuse-search")
         q.add_argument("--project-dir")
 
     init_flags(sub.add_parser("init"), True)

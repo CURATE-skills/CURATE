@@ -52,8 +52,7 @@ step 3.
        it → ask as in the skeleton stage's step 0 ("Name taken"), record it with `spec.py set-name`,
        then approve again.
    - After any approval: tell the user in one line `Published <workflow_id> (<version_dir>)` from
-     the result (for FaaSr, the bundle is built next: `<version_dir>/runs/<run-id>/bundle/`). Then
-     for each id in `reused_catalog_ids`, `catalog.py increment-usage --session <session> --id <id>`.
+     the result (for FaaSr, the bundle is built next: `<version_dir>/runs/<run-id>/bundle/`).
    - Changes → classify with `<plugin>/references/prompts/classify.md`, then
      `spec.py directive --session <session> --gate 4 --text "<verbatim>" --structural true|false`.
      On `cap_reached`, follow `gates.md` "Cap".

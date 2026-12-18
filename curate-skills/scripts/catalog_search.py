@@ -21,7 +21,7 @@ each, so the order is right). It is used because BM25Okapi, in catalog.py, gives
 of the functions or more a weight of zero or less in a catalog of one or two, so nothing is found there.
 Scores order the results of one query; they do not compare between queries or catalogs.
 
-No command uses this yet: reuse still searches with catalog.py.
+The reuse stage searches with it (catalog_reuse.py; the mode is the session's reuse_search setting).
 """
 from __future__ import annotations
 
