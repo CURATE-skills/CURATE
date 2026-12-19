@@ -14,6 +14,9 @@
                                                 stored_from (project, session, when)
                                  uses.json  {"format": 1, "steps": [...]}: the function version each step uses
                                             (catalog_workflow.py; it rebuilds the version from these)
+  <catalog>/workflows/<name>/reserved/v<N>/reservation.json   the number N, held for the project and session
+                                            whose Gate 4 published <name>-v<N> (workflow_id, project, session,
+                                            reserved_at); not a version
 
 The folders are the source of truth: a version exists when its v<N> folder does, and the latest one is
 the highest number ("latest" in function.json is a copy, put right by the next save). A function's
@@ -37,6 +40,13 @@ Reading takes no lock and creates nothing.
 A workflow version holds no code: each step names a function version with its two hashes, which must
 still be that version's when the workflow is saved. A workflow version is never overwritten either: one
 with the same files and code is "already there", any other is refused (VersionExists).
+
+Workflow numbers (step 13, commit 7): Gate 4 takes the next number, under the lock, after every version and
+reservation of the name here and the project's own version folders (reserve_workflow), and holds it with a
+reservation, so two projects never publish the same workflow ID. The reservation stays while the version
+exists only in its project (that ID is in use); saving the version here replaces it. A session releases
+only its own reservation whose version it never published. Numbers can have gaps; none is used twice.
+The older layout's reservations.json and workflow entries are not read for numbering.
 
 Used by Gate 5 (catalog_save.py, catalog_workflow.py) and the reuse stage (catalog_reuse.py). catalog.py
 still writes and reads the older layout for its own commands, until it is removed.
@@ -89,6 +99,10 @@ class ChangedMeanwhile(StoreError):
 
 class CatalogBusy(CatalogUnavailable):
     """Another process kept the catalog's lock for the whole wait. Nothing was written."""
+
+
+class Reserved(StoreError):
+    """A workflow number is held by another project."""
 
 
 class LinkProblem(StoreError):
@@ -224,15 +238,22 @@ class Store:
         if self._writing:
             raise StoreError("this store already holds the catalog's lock")
         timeout = self._timeout()
-        self.root.mkdir(parents=True, exist_ok=True)
-        with open(self.root / LOCK, "a") as fh:
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            fh = open(self.root / LOCK, "a")
+        except OSError as e:
+            raise CatalogUnavailable(f"the catalog {self.root} cannot be written ({e}); nothing was saved") from e
+        with fh:
             self._wait_for_lock(fh, timeout)  # released when fh closes, or the process ends
             self._writing = True
             try:
                 self.check_format()
                 shutil.rmtree(self.root / TMP, ignore_errors=True)  # only a writer uses it, and we are the writer
                 if not (self.root / MARKER).exists():
-                    self._replace(self.root / MARKER, {"format": FORMAT, "about": "A CURATE catalog (catalog_store.py)"})
+                    try:
+                        self._replace(self.root / MARKER, {"format": FORMAT, "about": "A CURATE catalog (catalog_store.py)"})
+                    except OSError as e:
+                        raise CatalogUnavailable(f"the catalog {self.root} cannot be written ({e}); nothing was saved") from e
                 yield self
             finally:
                 shutil.rmtree(self.root / TMP, ignore_errors=True)
@@ -545,6 +566,10 @@ class Store:
             dest = folder / f"v{version}"
             there = self.versions_in(folder)
             created = version not in there
+            held = self.workflow_reservations(name).get(version)
+            project = (json.loads(files["approved.json"]).get("stored_from") or {}).get("project")
+            if created and held is not None and held.get("project") != project:
+                raise Reserved(f"{name} v{version} is reserved {held_by(held)}; this version is from {project}")
             if created:
                 self.publish(dest, files)
                 there.append(version)
@@ -553,11 +578,113 @@ class Store:
                 if not same_workflow(old["files"], files):
                     raise VersionExists(f"{name} v{version} is already in the catalog {where_from(old['approved'])}, "
                                         "with other content; a version is never overwritten")
+            if held is not None:  # used: the version is here now
+                self._unreserve(name, version)
             before, after = self.next_workflow_labels(name, there)
             if after != before:
                 self._replace(folder / "workflow.json", after)
         return {"name": name, "version": version, "created": created,
                 **({} if created else {"stored_from": old["approved"].get("stored_from")})}
+
+    # ── workflow numbers ──
+
+    def workflow_reservations(self, name: str) -> dict[int, dict]:
+        """{number: reservation.json} of a workflow name's reservations; one that cannot be read is
+        {"unreadable": reason} (it still holds its number)."""
+        self.check_format()
+        folder = self.workflow_dir(name) / RESERVED
+        out = {}
+        for n in self.versions_in(folder):
+            try:
+                out[n] = _read_json(folder / f"v{n}" / "reservation.json")
+            except StoreError as e:
+                out[n] = {"unreadable": str(e)}
+        return out
+
+    def taken_numbers(self, name: str) -> dict[int, str | None]:
+        """{number: content hash or None} of a name here: its versions (with the content hash they were
+        approved with) and its reservations (None). For ids.versions."""
+        out: dict[int, str | None] = {n: None for n in self.workflow_reservations(name)}
+        for n in self.workflow_versions(name):
+            out[n] = self._workflow_approved(name, n).get("content_hash")
+        return out
+
+    def reserve_workflow(self, name: str, project, session: str | None, project_versions) -> dict:
+        """Gate 4: hold the next number of workflow `name` for this project and session; the reservation,
+        with "reused": True if this session already holds one it never published. `project_versions(name)`
+        gives the project's own version numbers of a name: it is read under the lock. The session's other
+        reservations it never published (another name, chosen before) are released. CatalogBusy etc. if
+        the catalog cannot be used."""
+        project = project_key(project)
+        with self.lock():
+            folder = self.workflow_dir(name)
+            mine = self.held_for(name, project, session, project_versions)
+            for other, n in self._unpublished(project, session, project_versions):
+                if (other, n) != (name, mine and mine["version"]):
+                    self._unreserve(other, n)  # chosen before, under another name or number, never published
+            if mine:
+                return {**mine, "reused": True}
+            taken = set(self.versions_in(folder)) | set(self.workflow_reservations(name)) | set(project_versions(name))
+            version = max(taken, default=0) + 1
+            record = {"workflow_id": ids.workflow_id(name, version), "name": name, "version": version,
+                      "project": project, "session": session, "reserved_at": _now()}
+            dest = folder / RESERVED / f"v{version}"
+            if dest.exists():
+                raise VersionExists(f"{dest} already exists")
+            try:
+                tmp = self._tmp()
+                tmp.mkdir()
+                (tmp / "reservation.json").write_bytes(_json_bytes(record))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(tmp, dest)  # whole or not at all; fails if dest has appeared
+            except OSError as e:
+                raise CatalogUnavailable(f"the catalog {self.root} cannot be written ({e}); nothing was reserved") from e
+        return {**record, "reused": False}
+
+    def held_for(self, name: str, project, session: str | None, project_versions) -> dict | None:
+        """This session's reservation of `name` whose version it has not published yet (its number is the
+        one its Gate 4 takes again), or None. Reads only."""
+        return next((self.workflow_reservations(name)[n] for other, n in self._unpublished(project, session, project_versions)
+                     if other == name), None)
+
+    def _unpublished(self, project, session: str | None, project_versions) -> list[tuple[str, int]]:
+        if session is None:
+            return []
+        project, out = project_key(project), []
+        for other in self._reservation_names():
+            for n, held in self.workflow_reservations(other).items():
+                if held.get("session") == session and held.get("project") == project and \
+                        n not in project_versions(other) and n not in self.workflow_versions(other):
+                    out.append((other, n))
+        return out
+
+    def release_reservation(self, name: str, version: int, project, session: str | None) -> bool:
+        """Release this session's reservation of `name` v`version` (its version was not published)."""
+        with self.lock():
+            held = self.workflow_reservations(name).get(version)
+            if not held or held.get("project") != project_key(project) or held.get("session") != session:
+                return False
+            self._unreserve(name, version)
+            return True
+
+    def _unreserve(self, name: str, version: int) -> None:
+        folder = self.workflow_dir(name) / RESERVED
+        shutil.rmtree(folder / f"v{version}", ignore_errors=True)
+        with contextlib.suppress(OSError):
+            folder.rmdir()  # only when no other reservation is left
+        with contextlib.suppress(OSError):
+            folder.parent.rmdir()  # a name with nothing else in it
+
+    def _reservation_names(self) -> list[str]:
+        parent = self.root / "workflows"
+        return sorted(p.name for p in (parent.iterdir() if parent.is_dir() else [])
+                      if ids.NAME.match(p.name) and self.versions_in(p / RESERVED))
+
+    def _workflow_approved(self, name: str, version: int) -> dict:
+        try:
+            return _read_json(self.workflow_dir(name) / f"v{version}" / "approved.json")
+        except StoreError:
+            return {}
 
     def seen_workflow(self, name: str) -> str:
         folder = self.workflow_dir(name)
@@ -588,6 +715,18 @@ class Store:
 
 
 WORKFLOW_FILES = ("workflow.yml", "approved.json", "uses.json")  # and inputs.yml, if the version has one
+RESERVED = "reserved"
+
+
+def project_key(project) -> str:
+    """How a project is named in reservations and stored_from: its resolved path."""
+    return str(Path(project).resolve())
+
+
+def held_by(held: dict) -> str:
+    if held.get("unreadable"):
+        return f"(its reservation.json cannot be read: {held['unreadable']})"
+    return f"by {held.get('project') or 'an unknown project'} (session {held.get('session')}, {held.get('reserved_at')})"
 
 
 def same_workflow(a: dict[str, bytes], b: dict[str, bytes]) -> bool:

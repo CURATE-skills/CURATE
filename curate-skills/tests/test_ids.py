@@ -130,8 +130,8 @@ def test_set_name_checks_the_catalog_and_records_lineage(make_run, capsys):
     from conftest import call
     run = make_run()
     s = json.loads((run / "state.json").read_text())
-    cat = C.Catalog(Path(s["catalog_dir"]))
-    C.save_workflow(cat, e2(), workflow_id="mapreduce-word-count-v1")
+    import catalog_store  # the name is taken in the catalog: another project holds its number 1
+    catalog_store.Store(s["catalog_dir"]).reserve_workflow("mapreduce-word-count", run.parent / "other", "x", lambda n: set())
     code, out = call(S, ["set-name", "--session", str(run), "Bad Name"], capsys)
     assert code == 2 and "lower-case" in out["error"]
     code, out = call(S, ["set-name", "--session", str(run), "mapreduce-word-count"], capsys)

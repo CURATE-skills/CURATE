@@ -621,8 +621,9 @@ def manifest(session: Path, node: str, state: dict) -> dict:
     # doing, and a file can be gone (renamed into place) by the time it is read. Everything else counts.
     tmp, lock = cat / catalog_store.TMP, cat / catalog_store.LOCK
     for p in _walk(cat, {tmp}) if cat.is_dir() else []:
-        if p == lock:
-            continue
+        rel = p.relative_to(cat).parts
+        if p == lock or (len(rel) > 3 and rel[0] == "workflows" and rel[2] == catalog_store.RESERVED):
+            continue  # a workflow number another session's Gate 4 reserved meanwhile
         with contextlib.suppress(FileNotFoundError):
             out["catalog"][str(p)] = _sha(p)
     project = Path(state["project_dir"]).resolve()

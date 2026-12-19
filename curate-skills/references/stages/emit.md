@@ -43,8 +43,15 @@ step 3.
    - Approve, no deploy → `spec.py approve --session <session> --gate 4 --deploy no` (straight to
      finalize, as before).
    - **Approving publishes the draft** as the workflow's next version, `<name>-v<N>`, in
-     `<project>/workflows/<name>-v<N>/` (read-only; never edited). Two answers can come
-     back instead, with nothing published; ask, then repeat the same `approve` with the answer:
+     `<project>/workflows/<name>-v<N>/` (read-only; never edited). The number is taken when it is
+     approved, under the catalog's lock, after this project's versions and every version and
+     reservation of the name in the catalog, and it is reserved there
+     (`<catalog>/workflows/<name>/reserved/v<N>/`), so no other project or session can publish the
+     same ID. The workflow ID Gate 4 shows is **provisional** (marked so). If the catalog cannot be
+     used (busy, not writable, a newer format, no catalog folder) the approval is refused and nothing
+     is published: tell the user the `error` and that they can approve again once it is fixed.
+     Two answers can come back instead, with nothing published; ask, then repeat the same `approve`
+     with the answer:
      - the `error` says the workflow is **identical to an existing version** → AskUserQuestion,
        header "Duplicate": **Keep both (a new version)** → add `--on-duplicate keep`; **Use
        `<that version>`** (drop the new one) → add `--on-duplicate drop`.
@@ -52,7 +59,9 @@ step 3.
        it → ask as in the skeleton stage's step 0 ("Name taken"), record it with `spec.py set-name`,
        then approve again.
    - After any approval: tell the user in one line `Published <workflow_id> (<version_dir>)` from
-     the result (for FaaSr, the bundle is built next: `<version_dir>/runs/<run-id>/bundle/`).
+     the result (for FaaSr, the bundle is built next: `<version_dir>/runs/<run-id>/bundle/`), and
+     that the number is reserved in the catalog (`reserved`). If the result has an `id_note` (the
+     final ID differs from the provisional one Gate 4 showed), say it verbatim.
    - Changes → classify with `<plugin>/references/prompts/classify.md`, then
      `spec.py directive --session <session> --gate 4 --text "<verbatim>" --structural true|false`.
      On `cap_reached`, follow `gates.md` "Cap".

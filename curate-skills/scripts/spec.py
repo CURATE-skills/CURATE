@@ -1409,7 +1409,10 @@ def cmd_approve(args) -> dict:
                 X.faasr_built(s, session)
             except X.ExecutionError as e:
                 raise InputError(f"{e}; choose another target") from e
-        s.update(publish_version(s, session, getattr(args, "on_duplicate", None)))
+        published = publish_version(s, session, getattr(args, "on_duplicate", None))
+        gate4 = published.pop("_gate4")
+        gate4["shown"] = s.pop("gate4_shown_id", None) or gate4.get("provisional_workflow_id")
+        s.update(published)
         s["execution"] = _start_execution(s, session, choice)
         # The bundle its execution builds is checked at deploy by its manifest (execution.check).
         s.update(feedback=None, deploy_choice=choice, deploy=None,
@@ -1428,6 +1431,12 @@ def cmd_approve(args) -> dict:
         out.update({k: s.get(k) for k in ("workflow_id", "workflow_version", "version_dir")})
         if s.get("version_reused"):
             out["version_reused"] = True
+        if gate4.get("reserved"):
+            out["reserved"] = f"{s['workflow_id']} is reserved in the catalog {s['catalog_dir']}"
+            out["provisional_workflow_id"] = gate4["shown"]
+            if gate4["shown"] != s["workflow_id"]:
+                out["id_note"] = (f"the workflow ID is {s['workflow_id']}, not {gate4['shown']} as Gate 4 showed: that "
+                                  "number was taken first (by another project or session, or a version in this project)")
         out["next_skill"] = next_skill(s)  # usage is not counted here: commit 6 derives it from uses.json
     return out
 
@@ -1437,11 +1446,25 @@ def _project(s: dict, session: Path) -> Path:
 
 
 def _name_taken(name: str, s: dict, session: Path) -> dict:
+    """Is the name taken: a version or reservation in the catalog (the new layout; the older one is not
+    read for workflow names and numbers), or a version folder in this project?"""
     import ids
-    cat = catalog_mod.Catalog(Path(s["catalog_dir"]).expanduser())
-    st = ids.name_status(name, cat)
+    try:
+        st = ids.name_status(name, store=_gate4_store(s))
+    except catalog_store.StoreError as e:
+        raise InputError(f"the catalog cannot be read ({e})") from e
     local = sorted(ids.versions(name, project=_project(s, session)))
     return {**st, "taken": st["taken"] or bool(local), "project_versions": local}
+
+
+NOT_APPROVED = "Gate 4 was not approved and nothing was published"
+
+
+def _gate4_store(s: dict) -> "catalog_store.Store":
+    if not s.get("catalog_dir"):
+        raise InputError(f"this session has no catalog folder (catalog_dir); Gate 4 needs the catalog to reserve the "
+                         f"workflow's number. {NOT_APPROVED}")
+    return reuse_store(s)
 
 
 def publish_version(s: dict, session: Path, on_duplicate: Optional[str]) -> dict:
@@ -1466,8 +1489,11 @@ def publish_version(s: dict, session: Path, on_duplicate: Optional[str]) -> dict
                              f"{taken['versions'] or taken['project_versions'] or taken['legacy_entries']}) and this "
                              "run is not a new version of it: ask the user for another name, or whether this is a "
                              f"new version of {name}, and record it with spec.py set-name")
-    cat = catalog_mod.Catalog(Path(s["catalog_dir"]).expanduser())
-    plan = ids.plan_publish(draft, name, _project(s, session), catalog=cat)
+    store, project = _gate4_store(s), _project(s, session)
+    try:
+        plan = ids.plan_publish(draft, name, project, store=store)  # its number is provisional
+    except catalog_store.StoreError as e:
+        raise InputError(f"the catalog {store.root} cannot be used ({e}). {NOT_APPROVED}") from e
     approved = plan["draft_hash"]
     if plan["duplicates"] and on_duplicate not in ("keep", "drop"):
         raise InputError(f"this workflow is identical to {', '.join(plan['duplicates'])}: ask the user whether to keep "
@@ -1478,26 +1504,38 @@ def publish_version(s: dict, session: Path, on_duplicate: Optional[str]) -> dict
         vdir = ids.version_dir(_project(s, session), wid)
         if not (vdir / "workflow.yml").is_file():  # only in the catalog: bring that exact version here
             import tempfile
-            entry = next((e for e in cat.workflows.values() if e.workflow_id == wid), None)
+            import catalog_workflow
             with tempfile.TemporaryDirectory() as tmp:
-                src = catalog_mod.version_source(cat, wid, Path(tmp))
-                if src is None or entry is None:
-                    raise InputError(f"the identical version {wid} cannot be copied from the catalog; keep both "
-                                     "(--on-duplicate keep)")
                 try:
-                    ids.copy_version(src, _project(s, session), wid, entry.content_hash or plan["content_hash"])
-                except ids.IdError as e:
-                    raise InputError(f"{e}; keep both (--on-duplicate keep)") from e
+                    src = catalog_workflow.rebuild(store, name, ids.parse_workflow_id(wid)[1], Path(tmp) / wid)
+                    ids.copy_version(src, project, wid, plan["content_hash"])
+                except (catalog_store.StoreError, ids.IdError) as e:
+                    raise InputError(f"the identical version {wid} cannot be copied from the catalog ({e}); keep both "
+                                     "(--on-duplicate keep)") from e
         return {"workflow_name": name, "workflow_id": wid, "workflow_version": ids.parse_workflow_id(wid)[1],
                 "draft_hash": approved, "version_dir": str(vdir), "version_reused": True,
-                "version_hash": ids.version_hash(vdir), "workflow_content_hash": plan["content_hash"]}
+                "version_hash": ids.version_hash(vdir), "workflow_content_hash": plan["content_hash"],
+                "_gate4": {"provisional_workflow_id": None, "reserved": False}}
+    # The number: taken under the catalog's lock (after the project's own version folders, read there too)
+    # and held by a reservation, so no other project or session can publish this ID.
     try:
-        pub = ids.publish(draft, name, _project(s, session), plan["version"], approved, approved_record(s, name))
+        held = store.reserve_workflow(name, project, s.get("run_id"), lambda n: set(ids.versions(n, project=project)))
+    except catalog_store.StoreError as e:
+        raise InputError(f"{e}. {NOT_APPROVED}") from e
+    try:
+        pub = ids.publish(draft, name, project, held["version"], approved, approved_record(s, name))
     except ids.IdError as e:
+        if not ids.version_dir(project, held["workflow_id"]).exists():
+            try:
+                store.release_reservation(name, held["version"], project, s.get("run_id"))
+            except catalog_store.StoreError:
+                pass  # it stays reserved: a gap, never a second use
         raise InputError(str(e)) from e
     return {"workflow_name": name, "workflow_id": pub["workflow_id"], "workflow_version": pub["version"],
             "draft_hash": approved, "version_dir": pub["dir"], "version_hash": pub["version_hash"],
-            "version_reused": None, "workflow_content_hash": pub["content_hash"]}
+            "version_reused": None, "workflow_content_hash": pub["content_hash"],
+            "_gate4": {"provisional_workflow_id": held["workflow_id"] if held["reused"] else plan["workflow_id"],
+                       "reserved": True, "reservation_reused": held["reused"]}}
 
 
 def approved_record(s: dict, name: str) -> dict:
@@ -2809,6 +2847,23 @@ def gate1_question(s: dict) -> str:
     return "\n".join([f"{spec.name}", "", *blocks, "", *[g.strip() for g in graph], "", q])
 
 
+def provisional_id(s: dict) -> str | None:
+    """Before Gate 4 approval: the ID it would publish now (execution.gate4_ids); approval takes the real one."""
+    if s.get("workflow_id"):
+        return None
+    import execution as X
+    return X.gate4_ids(s, s.get("run_dir") or ".")[0]
+
+
+def _id_lines(s: dict) -> list[str]:
+    """Gate 4: the workflow ID; before approval only a preview, since the number is taken at approval."""
+    if s.get("workflow_id"):
+        return [f"- workflow ID: `{s['workflow_id']}`"]
+    wid = provisional_id(s)
+    return [f"- workflow ID: `{wid}` (provisional: approving takes the next free number in the catalog and reserves it; "
+            "if another project or session takes this one first, the ID is the next one)"] if wid else []
+
+
 def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
     out: list[str] = []
     if gate == 1:
@@ -2899,6 +2954,7 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
             out += ["", "```", *dag_lines(spec), "```", "",
                     f"- workflow draft: `{s.get('version_dir') or s.get('draft_dir')}`; approving publishes it as "
                     "the next version (each target's bundle is built from it afterwards)",
+                    *_id_lines(s),
                     f"- workflow name: `{s.get('workflow_name') or '(not set: the spec name is used)'}`",
                     f"- validation: {'passed' if v.get('ok') else 'FAILED'} — {v.get('level')}"]
         else:
@@ -3314,6 +3370,9 @@ def cmd_show(args) -> dict:
         # Gate 4's review file is the detailed version (every file each target would write).
         full = show_gate(s, 4, detailed=True) + "\n\n" + marker if args.gate == 4 else md
         review.write_text(full + ("\n\n" + full_code(s) if args.gate == 3 else "") + "\n")
+        if args.gate == 4 and not s.get("workflow_id"):  # what approval compares its real ID with
+            shown = provisional_id(s)
+            runstate.update(args.session, lambda st: st.update(gate4_shown_id=shown))
     if args.gate == 5 and runstate.is_execution(s):  # a report: nothing to decide, nothing is saved
         return {"ok": True, "markdown": md, "marker": marker, "execution_run": True, "question": None,
                 "header": "Gate 5", "options": [], "review_file": str(review), "review_line": f"Full review: {review}"}

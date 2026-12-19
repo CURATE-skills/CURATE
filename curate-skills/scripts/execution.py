@@ -54,20 +54,24 @@ def project_of(s: dict, run) -> Path:
 def gate4_ids(s: dict, run) -> tuple[str | None, str | None]:
     """(the workflow id the FaaSr deployment and the Pegasus workflow are named after, the id they get
     instead if the user drops the workflow as a duplicate at Gate 4). Once Gate 4 published: (its id,
-    None). Before: the id Gate 4 would publish, worked out as Gate 4 does (with the catalog), and
-    the existing version Gate 4 keeps on "drop" (the latest duplicate). (None, None) if unknown."""
+    None). Before: a provisional id, the one Gate 4 would publish now (the next number after the
+    project's versions and the catalog's versions and reservations): Gate 4 takes and reserves the real
+    one when it is approved, which differs if another project or session takes this one first. And the
+    existing version Gate 4 keeps on "drop" (the latest duplicate). (None, None) if unknown."""
     if s.get("workflow_id"):
         return s["workflow_id"], None
     if not s.get("spec"):
         return None, None
     try:
-        import catalog as C
+        import catalog_store
         name = s.get("workflow_name") or ids.slug(s["spec"]["name"])
-        cat = C.Catalog(Path(s["catalog_dir"]).expanduser()) if s.get("catalog_dir") else None
-        plan = ids.plan_publish(source_dir(s, run), name, project_of(s, run), catalog=cat)
+        store = catalog_store.Store(Path(s["catalog_dir"]).expanduser()) if s.get("catalog_dir") else None
+        plan = ids.plan_publish(source_dir(s, run), name, project_of(s, run), store=store)
+        project = project_of(s, run)
+        mine = store and store.held_for(name, project, s.get("run_id"), lambda n: set(ids.versions(n, project=project)))
     except Exception:  # noqa: BLE001 — a preview only; Gate 4 itself decides
         return None, None
-    return plan["workflow_id"], (plan["duplicates"][-1] if plan["duplicates"] else None)
+    return (mine["workflow_id"] if mine else plan["workflow_id"]), (plan["duplicates"][-1] if plan["duplicates"] else None)
 
 
 def stale_draft(s: dict) -> str | None:

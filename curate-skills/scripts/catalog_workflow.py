@@ -22,7 +22,7 @@ from pathlib import Path
 
 import function_hash
 import ids
-from catalog_store import DamagedVersion, Store, StoreError
+from catalog_store import DamagedVersion, Store, StoreError, project_key, where_from
 
 USES_FORMAT = 1
 KINDS = ("function",)
@@ -118,7 +118,7 @@ def without_code(approved: dict) -> dict:
 
 
 def files_to_store(pub: dict, steps: list[dict], project, session: str | None) -> dict[str, bytes]:
-    stored_from = {"project": str(project) if project else None, "session": session,
+    stored_from = {"project": project_key(project) if project else None, "session": session,
                    "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     return {**pub["files"], "approved.json": approved_bytes({**without_code(pub["approved"]), "stored_from": stored_from}),
             "uses.json": (json.dumps({"format": USES_FORMAT, "steps": steps}, indent=2) + "\n").encode()}
@@ -170,20 +170,23 @@ def rebuild(store: Store, name: str, version: int, dest) -> Path:
     return dest
 
 
-def plan(store: Store, state: dict, pub: dict, code_hashes: dict[str, str]) -> dict:
-    """Would the version be saved, or is it already there, or refused because another is? Writes nothing.
-    `code_hashes`: {step: code hash} of the published code."""
+def plan(store: Store, state: dict, pub: dict, code_hashes: dict[str, str], project=None) -> dict:
+    """Would the version be saved, or is it already there, or refused because another is (or another project
+    holds its number)? Writes nothing. `code_hashes`: {step: code hash} of the published code."""
     try:
         there = store.workflow_versions(pub["name"])
+        held = store.workflow_reservations(pub["name"]).get(pub["version"])
     except StoreError as e:
         return {"status": "refused", "reason": str(e)}
     if pub["version"] not in there:
+        if held is not None and (project is None or held.get("project") != project_key(project)):
+            from catalog_store import held_by
+            return {"status": "refused", "reason": f"{pub['workflow_id']} is reserved in the catalog {held_by(held)}"}
         return {"status": "save", "seen": store.seen_workflow(pub["name"])}
     try:
         old = store.get_workflow(pub["name"], pub["version"])
     except StoreError as e:
         return {"status": "refused", "reason": str(e)}
-    from catalog_store import where_from
     mine = [(n["name"], "function", code_hashes[n["name"]]) for n in pub["approved"]["spec"]["nodes"]]
     theirs = [(u.get("step"), u.get("kind"), u.get("code_hash")) for u in old["uses"].get("steps") or []]
     if all(old["files"].get(f) == pub["files"].get(f) for f in ("workflow.yml", "inputs.yml")) and mine == theirs:

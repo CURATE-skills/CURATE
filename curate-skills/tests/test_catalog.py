@@ -388,23 +388,33 @@ def test_only_plain_code_is_saved(tmp_path):
     assert catalog.Catalog(tmp_path / "cat").workflows == {}
 
 
-@pytest.mark.parametrize("stored_folder", [True, False], ids=["catalog-folder", "rebuilt-from-spec"])
-def test_dropping_a_duplicate_only_in_the_catalog_copies_that_version(tmp_path, capsys, stored_folder):
+def _in_the_new_catalog(s1: dict, cat_dir: Path) -> None:
+    """Save an approved run's version, with its functions, in the new catalog layout (what Gate 5's
+    Save workflow does)."""
+    import catalog_store
+    import catalog_workflow as W
+    import function_hash
+    from curate_models import WorkflowSpec
+    store = catalog_store.Store(cat_dir)
+    saved = {}
+    for n in WorkflowSpec.model_validate(s1["spec"]).nodes:
+        got = store.save_function(n)
+        saved[n.name] = {"name": n.name, "version": got["version"], "code_hash": function_hash.code_hash(n.code),
+                         "spec_hash": function_hash.spec_hash(n)}
+    pub = W.published(s1)
+    store.save_workflow(pub["name"], pub["version"],
+                        W.files_to_store(pub, W.uses(pub, saved), s1["project_dir"], s1["run_id"]))
+
+
+def test_dropping_a_duplicate_only_in_the_catalog_copies_that_version(tmp_path, capsys):
     """Gate 4's "drop the new one" when the identical version is only in the global catalog: that
-    version (workflow.yml, inputs.yml, functions/; not runs/) is copied into this project with the same
-    ID, read-only, checked against the catalog's content hash."""
+    version, rebuilt from the catalog (workflow.yml, inputs.yml, functions/ from the function versions it
+    uses, approved.json), is copied into this project with the same ID, read-only, checked against the
+    content hash. The older layout's versions/ folders are not used (step 13, commit 7)."""
     import ids
     cat_dir = tmp_path / "cat"
-    run1, s1 = _approved_run(tmp_path / "a", "r1", _e2())
-    if stored_folder:
-        (Path(s1["version_dir"]) / "runs" / "x").mkdir(parents=True)
-        assert catalog.main(["save-workflow", "--session", str(run1), "--catalog-dir", str(cat_dir)]) == 0
-        out = json.loads(capsys.readouterr().out)
-        assert Path(out["version_folder"]) == cat_dir / "versions" / "mapreduce-word-count-v1"
-        assert not (cat_dir / "versions" / "mapreduce-word-count-v1" / "runs").exists()
-    else:  # an entry saved without its folder: rebuilt from the stored spec
-        catalog.save_workflow(catalog.Catalog(cat_dir), _e2(), workflow_id="mapreduce-word-count-v1")
-        assert not (cat_dir / "versions").exists()
+    run1, s1 = _approved_run(tmp_path / "a", "r1", _e2(), catalog_dir=cat_dir)
+    _in_the_new_catalog(s1, cat_dir)
     # another project, same global catalog: an identical generation, dropped
     other = tmp_path / "b"
     run2, s2 = _approved_run(other, "r2", _e2(), on_duplicate="drop", new_version_of="mapreduce-word-count",
@@ -412,24 +422,22 @@ def test_dropping_a_duplicate_only_in_the_catalog_copies_that_version(tmp_path, 
     vdir = Path(s2["version_dir"])
     assert s2["workflow_id"] == "mapreduce-word-count-v1" and s2["version_reused"]
     assert vdir == other / "project" / "workflows" / "mapreduce-word-count-v1"
-    # the version as published, with the approved.json it carries (when the catalog kept its folder)
-    assert sorted(p.name for p in vdir.iterdir()) == \
-        (["approved.json"] if stored_folder else []) + ["functions", "inputs.yml", "workflow.yml"]
+    assert sorted(p.name for p in vdir.iterdir()) == ["approved.json", "functions", "inputs.yml", "workflow.yml"]
     assert not (vdir / "functions" / "map.py").stat().st_mode & 0o222
     assert ids.draft_content_hash(vdir) == s1["workflow_content_hash"]
-    assert s2["version_hash"] == ids.version_hash(vdir)
+    assert s2["version_hash"] == ids.version_hash(vdir) == s1["version_hash"]
+    assert (vdir / "approved.json").read_bytes() == (Path(s1["version_dir"]) / "approved.json").read_bytes()
 
 
 def test_a_tampered_catalog_copy_is_not_used(tmp_path, capsys):
     import spec as S
     cat_dir = tmp_path / "cat"
-    run1, _ = _approved_run(tmp_path / "a", "r1", _e2())
-    assert catalog.main(["save-workflow", "--session", str(run1), "--catalog-dir", str(cat_dir)]) == 0
-    capsys.readouterr()
-    f = cat_dir / "versions" / "mapreduce-word-count-v1" / "functions" / "map.py"
+    run1, s1 = _approved_run(tmp_path / "a", "r1", _e2(), catalog_dir=cat_dir)
+    _in_the_new_catalog(s1, cat_dir)
+    f = cat_dir / "functions" / "map" / "v1" / "main.py"
     f.chmod(0o644)
     f.write_text(f.read_text() + "\n# tampered\n")
-    with pytest.raises(S.InputError, match="does not match its content hash"):
+    with pytest.raises(S.InputError, match="cannot be copied from the catalog .*map@v1 was changed after it was saved"):
         _approved_run(tmp_path / "b", "r2", _e2(), on_duplicate="drop", new_version_of="mapreduce-word-count",
                       catalog_dir=cat_dir)
     assert not (tmp_path / "b" / "project" / "workflows" / "mapreduce-word-count-v1").exists()

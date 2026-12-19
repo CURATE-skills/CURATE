@@ -12,9 +12,10 @@ In the new layout a workflow version holds no code: its `uses.json` names the fu
 was saved as (with its code and interface hashes), and its `approved.json` is the project's without the
 code. So a workflow is saved only with **all** its functions, saved first: if one step is not saved (not
 verified, skipped, refused, or its save failed), nothing of the workflow is written, and the functions
-that were saved stay. Its version is the one Gate 4 published: if the catalog has that version already,
-with the same files and code, nothing is written; with other content (another project published the same
-ID) the save is refused and says which project it came from.
+that were saved stay. Its version is the one Gate 4 published and reserved in the catalog; saving it
+replaces the reservation. If the catalog has that version already, with the same files and code, nothing
+is written; with other content (another project published the same ID before Gate 4 reserved numbers) the
+save is refused and says which project it came from, as it is when another project holds the number.
 
 A step reused from the catalog and still unchanged (its code and interface have the hashes of the
 version it came from) is **linked**: nothing is written, not even its description or keywords. A step

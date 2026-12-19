@@ -306,7 +306,14 @@ def _plan_workflow(store: Store, state: dict, steps: list[dict]) -> dict:
     hashes = {step: function_hash.code_hash(code) for step, code in pub["code"].items()}
     if differ := [step for step, h in hashes.items() if step not in nodes or function_hash.code_hash(nodes[step].code or "") != h]:
         return {**item, "status": "refused", "reason": f"step(s) {', '.join(differ)} differ from the published version"}
-    return {**item, **catalog_workflow.plan(store, state, pub, hashes)}
+    return {**item, **catalog_workflow.plan(store, state, pub, hashes, project=_project_of(state))}
+
+
+def _project_of(state: dict):
+    """The session's project, as Gate 4 named it in its reservation."""
+    if state.get("project_dir"):
+        return Path(state["project_dir"])
+    return ids.project_of_path(state["run_dir"]) if state.get("run_dir") else None
 
 
 def make_plan(state: dict) -> dict:
@@ -494,7 +501,7 @@ def _save_workflow(session: Path, store: Store, plan: dict, functions_failed) ->
         state = runstate.load(session)
         pub = catalog_workflow.published(state)
         files = catalog_workflow.files_to_store(pub, catalog_workflow.uses(pub, state.get("catalog_functions") or {}),
-                                                ids.project_of_path(session), state.get("run_id"))
+                                                _project_of(state) or ids.project_of_path(session), state.get("run_id"))
         got = store.save_workflow(pub["name"], pub["version"], files, expect=w["seen"])
     except (NotStorable, StoreError, OSError) as e:
         return {**out, "reason": f"{e}. {nothing}"}

@@ -22,6 +22,11 @@ A draft becomes a version only when Gate 4 approves it: plan_publish() works out
 version number and any existing version with the same content hash (nothing is written, so
 the caller can ask), then publish() copies the draft atomically, adds s:identifier, s:version
 and curate:content_hash to its workflow.yml and makes the folder read-only.
+
+The number plan_publish() gives is provisional: Gate 4 takes the real one under the catalog's lock
+and reserves it there (catalog_store.Store.reserve_workflow), after the project's version folders and
+the catalog's versions and reservations (`store`). The older catalog layout (`catalog`: its entries
+and reservations.json) is not used for numbering any more; those arguments go with that layout.
 """
 from __future__ import annotations
 
@@ -355,10 +360,11 @@ def reserved_numbers(name: str, used, catalog) -> dict[int, str]:
     return dict(sorted(held.items()))
 
 
-def versions(name: str, project=None, catalog=None) -> dict[int, str | None]:
+def versions(name: str, project=None, catalog=None, store=None) -> dict[int, str | None]:
     """{version number: content hash or None} of a workflow name, from the project's published
-    folders and the catalog's entries (Catalog from catalog.py), plus the numbers the catalog's old
-    uuid entries hold (reserved_numbers; no content hash: they are not offered as duplicates)."""
+    folders and the new catalog's versions and reservations (`store`, a catalog_store.Store; a
+    reservation has no content hash). `catalog`, the older layout's Catalog, adds its entries and the
+    numbers its old uuid entries hold (reserved_numbers): no longer used by Gate 4."""
     out: dict[int, str | None] = {}
     if project is not None:
         import yaml
@@ -376,23 +382,28 @@ def versions(name: str, project=None, catalog=None) -> dict[int, str | None]:
                     out[v] = out.get(v) or getattr(e, "content_hash", None)
         for v in reserved_numbers(name, set(out), catalog):
             out.setdefault(v, None)
+    if store is not None:
+        for v, h in store.taken_numbers(name).items():
+            out[v] = out.get(v) or h
     return out
 
 
-def name_status(name: str, catalog) -> dict:
-    """Asked at the sketch: is this name taken in the global catalog (by an ID'd entry, or by an
-    older entry whose spec has a name with the same slug)?"""
+def name_status(name: str, catalog=None, store=None) -> dict:
+    """Asked at the sketch: is this name taken in the global catalog (a version or reservation in the
+    new layout, `store`; with the older layout's `catalog`, an ID'd entry or an older entry whose spec
+    has a name with the same slug)?"""
     check_name(name)
-    vs = versions(name, catalog=catalog)
+    vs = versions(name, catalog=catalog, store=store)
     legacy = [e.id for e in legacy_entries(name, catalog)]
     return {"name": name, "taken": bool(vs or legacy), "versions": sorted(vs), "legacy_entries": legacy}
 
 
-def plan_publish(draft, name: str, project, catalog=None) -> dict:
+def plan_publish(draft, name: str, project, catalog=None, store=None) -> dict:
     """What publish() would do, without writing: {"workflow_id", "version", "content_hash",
-    "draft_hash", "duplicates": [workflow IDs with the same content hash]}."""
+    "draft_hash", "duplicates": [workflow IDs with the same content hash]}. The version is provisional
+    when another project can take it first (Gate 4 reserves the real one)."""
     check_name(name)
-    vs = versions(name, project, catalog)
+    vs = versions(name, project, catalog, store)
     version = max(vs, default=0) + 1
     ch = draft_content_hash(draft)
     dups = sorted((workflow_id(name, v) for v, h in vs.items() if h == ch), key=lambda w: parse_workflow_id(w)[1])
