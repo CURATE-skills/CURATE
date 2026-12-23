@@ -22,11 +22,16 @@ Usage (prints JSON {"ok": ..., "lines": [...]}: print "lines" as they are; exit 
                                            "description: <text>", "keywords: a, b" (a workflow: description
                                            only). As at Gate 5: no new version, and later saves keep it
   catalog_cmd.py doctor                    what is wrong in the catalog; reads only, fixes nothing
+  catalog_cmd.py export OUT [--functions NAME...] [--workflows NAME...] [--allow-home-path]
+                                           a new folder OUT with these (NAME, name@v<N>; a workflow: its name
+                                           or <name>-v<N>, with the function versions it uses); none: all
+  catalog_cmd.py import EXPORT [--choices F]  the plan: what would happen, and its ID; writes nothing
+  catalog_cmd.py import EXPORT [--choices F] --confirm ID
+                                           write that plan, if it is still the plan now (catalog_transfer.py)
 Each takes --catalog-dir DIR, --config-catalog-dir VALUE and --session S (the folder order: catalog.py
 resolve_catalog_dir). Read commands never create the folder or the lock file.
 
-Not here yet: export and import (step 13, commit 9b), and rebuilding a saved workflow into a project
-(commit 9c).
+Not here yet: rebuilding a saved workflow into a project (step 13, commit 9c).
 """
 from __future__ import annotations
 
@@ -43,6 +48,7 @@ from pathlib import Path
 
 import catalog_search
 import catalog_store
+import catalog_transfer
 import catalog_workflow
 import ids
 from catalog import InputError, resolve_catalog_dir
@@ -186,6 +192,11 @@ def _function_lines(store: Store, name: str, version: int | None, used: dict) ->
               f"- saved from: {meta.get('workflow') or 'unknown'} · created {meta.get('created') or 'unknown'}"]
     if meta.get("derived_from"):
         lines.append(f"- derived from: {meta['derived_from']}")
+    if (theirs := meta.get("derived_from_export")):
+        lines.append(f"- derived from (in the export it came from): {theirs.get('name')}@v{theirs.get('version')}")
+    if (imp := catalog_transfer.imported_versions(store).get(f"{name}@v{got['version']}")):
+        lines.append(f"- imported {str(imp.get('imported_at'))[:10]} from an export: verified on the machine that "
+                     "saved it, not here")
     if meta.get("change_note"):
         lines.append(f"- what changed: {_one(meta['change_note'])}")
     by = {w: vs for w, vs in used.get(name, {}).items()}
@@ -525,6 +536,40 @@ def cmd_doctor(store: Store, source: str) -> dict:
     return {"ok": not any(c["status"] == "fail" for c in checks), "checks": checks, "lines": lines}
 
 
+# ── export and import ────────────────────────────────────────────────────────
+
+def cmd_export(store: Store, source: str, args) -> dict:
+    _check(store)
+    lines = _header(store, source)
+    if store.root.exists() and (note := old_layout_note(store.root, _has_new(store))):
+        lines.append(note)
+    got = catalog_transfer.export(store, Path(args.out), args.functions, args.workflows, args.allow_home_path)
+    lines += ["", f"Exported to `{got['out']}`: {len(got['functions'])} function versions, {len(got['workflows'])} "
+                  "workflow versions."]
+    lines += [f"- function `{f}`" for f in got["functions"]] + [f"- workflow `{w}`" for w in got["workflows"]]
+    lines += [f"- warning: {w}" for w in got["warnings"]]
+    return {"ok": True, **got, "lines": lines}
+
+
+def cmd_import(store: Store, source: str, args) -> dict:
+    _check(store)
+    lines = _header(store, source)
+    export_ = catalog_transfer.read_export(args.export)
+    choices = catalog_transfer.parse_choices(Path(args.choices).read_text(encoding="utf-8")) if args.choices else {}
+    if not args.confirm:
+        p = catalog_transfer.plan(store, export_, choices)
+        return {"ok": True, "plan": p["id"], "questions": p["questions"], "writes": p["writes"],
+                "lines": lines + [""] + p["lines"]}
+    try:
+        got = catalog_transfer.run_import(store, export_, choices, args.confirm)
+    except catalog_transfer.PlanChanged as e:
+        return {"ok": False, "error": str(e), "lines": lines + [""] + str(e).splitlines()}
+    done = got["written"]
+    lines += ["", f"Imported (plan {got['plan']['id']}): " + (", ".join(done) if done else
+                                                              "nothing to write: everything was already here")]
+    return {"ok": True, "plan": got["plan"]["id"], "written": done, "record": got["record"], "lines": lines}
+
+
 # ── the command line ─────────────────────────────────────────────────────────
 
 def _text(args) -> str:
@@ -563,6 +608,15 @@ def main(argv=None) -> int:
     sp.add_argument("--k", type=int, default=5)
     sp.add_argument("--keywords", action="store_true", help="search the keywords only (default: wide)")
     sub.add_parser("doctor", parents=[common])
+    sp = sub.add_parser("export", parents=[common])
+    sp.add_argument("out")
+    sp.add_argument("--functions", nargs="+")
+    sp.add_argument("--workflows", nargs="+")
+    sp.add_argument("--allow-home-path", action="store_true")
+    sp = sub.add_parser("import", parents=[common])
+    sp.add_argument("export")
+    sp.add_argument("--choices", help="the user's choices, one per line: '<function>: next' or '<function>: name <new>'")
+    sp.add_argument("--confirm", metavar="ID", help="write the plan with this ID")
     args = p.parse_args(argv)
     if runstate.resolve_args(args, "session"):
         return 2
@@ -589,9 +643,16 @@ def main(argv=None) -> int:
                                 args.keywords)
         elif args.cmd == "label":
             result = cmd_label(store, source, args.name, kind, _text(args))
+        elif args.cmd == "export":
+            result = cmd_export(store, source, args)
+        elif args.cmd == "import":
+            result = cmd_import(store, source, args)
         else:
             result = cmd_doctor(store, source)
         result.update(catalog_dir=str(root), catalog_dir_source=source)
+    except catalog_transfer.TransferError as e:
+        print(json.dumps({"ok": False, "error": str(e), "lines": str(e).splitlines()}, ensure_ascii=False))
+        return 2
     except (InputError, StoreError, OSError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
         return 2

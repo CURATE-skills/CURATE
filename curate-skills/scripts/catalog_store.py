@@ -199,6 +199,28 @@ def stored_function(name: str, spec: dict, meta: dict) -> dict:
             "rank": spec["params"]["example_rank"], "dependencies": meta["packages"], "secrets": spec["secrets"]}
 
 
+def check_function(name: str, version: int, code: bytes, spec: dict, meta: dict, folder) -> dict:
+    """A function version as get_function gives it, if its code and spec are those its meta.json hashed;
+    DamagedVersion otherwise (also for files that are not in the catalog yet, such as an export's)."""
+    formats = {"code": (function_hash.format_of(meta.get("code_hash")), function_hash.CODE_FORMAT),
+               "spec": (function_hash.format_of(meta.get("spec_hash")), function_hash.SPEC_FORMAT)}
+    for what, (made, known) in formats.items():
+        if made is None or made > known:
+            raise DamagedVersion(f"function {name}@v{version} cannot be used: the {what}_hash in {Path(folder) / 'meta.json'} "
+                                 "is not one this version of CURATE can check")
+    try:
+        code_differs = function_hash.code_hash(code, formats["code"][0]) != meta["code_hash"]
+        text = code.decode("utf-8")
+    except (UnicodeDecodeError, ValueError, TypeError) as e:
+        raise DamagedVersion(f"function {name}@v{version} cannot be used: its code cannot be read ({e})") from e
+    differs = [what for what, bad in (("code", code_differs), ("spec", _spec_differs(name, spec, meta, formats["spec"][0])))
+               if bad]
+    if differs:
+        raise DamagedVersion(f"function {name}@v{version} was changed after it was saved (its {' and '.join(differs)} "
+                             f"{'differ' if len(differs) > 1 else 'differs'}): {folder}; a version is never edited")
+    return {"name": name, "version": version, "code": text, "spec": spec, "meta": meta}
+
+
 def _spec_differs(name: str, spec: dict, meta: dict, version: int) -> bool:
     """Whether spec.json or the packages are not those that were hashed. "gets" and "ranked" are written
     out for readers; they must say the same as the fields they come from."""
@@ -399,19 +421,7 @@ class Store:
             code = (folder / "main.py").read_bytes()
         except (OSError, StoreError) as e:
             raise DamagedVersion(f"function {name}@v{version} cannot be used: {e}") from e
-        formats = {"code": (function_hash.format_of(meta.get("code_hash")), function_hash.CODE_FORMAT),
-                   "spec": (function_hash.format_of(meta.get("spec_hash")), function_hash.SPEC_FORMAT)}
-        for what, (made, known) in formats.items():
-            if made is None or made > known:
-                raise DamagedVersion(f"function {name}@v{version} cannot be used: the {what}_hash in {folder / 'meta.json'} "
-                                     "is not one this version of CURATE can check")
-        differs = [what for what, bad in (
-            ("code", function_hash.code_hash(code, formats["code"][0]) != meta["code_hash"]),
-            ("spec", _spec_differs(name, spec, meta, formats["spec"][0]))) if bad]
-        if differs:
-            raise DamagedVersion(f"function {name}@v{version} was changed after it was saved (its {' and '.join(differs)} "
-                                 f"{'differ' if len(differs) > 1 else 'differs'}): {folder}; a version is never edited")
-        return {"name": name, "version": version, "code": code.decode("utf-8"), "spec": spec, "meta": meta}
+        return check_function(name, version, code, spec, meta, folder)
 
     def read_all(self) -> tuple[list[dict], list[str]]:
         """(every version of every function that can be used, as get_function gives it, and a warning for

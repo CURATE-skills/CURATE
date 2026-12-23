@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import catalog_reuse as R
 import catalog_save as V
 import catalog_store as CS
 import catalog_workflow as W
@@ -452,7 +453,7 @@ def meta(tmp_path, name, version) -> dict:
 
 
 def test_derived_from_a_version_of_the_same_function(make_run, capsys, tmp_path):
-    run = finished(make_run, tmp_path, adapted(), sources=False)  # adapted from split@v1
+    run = finished(make_run, tmp_path, adapted())  # adapted from split@v1
     cat(tmp_path).save_function(fn(code=CODE + "# v2\n"))
     assert save(run, capsys, workflow=False)["saved"][0]["version"] == 3
     assert meta(tmp_path, "split", 3)["derived_from"] == "split@v1"
@@ -463,7 +464,8 @@ def test_derived_from_under_another_name(make_run, capsys, tmp_path):
     cat(tmp_path).save_function(fn("split_text"), workflow="word-count-v1")
     node = adapted("split_words", catalog_id="split_text@v1", origin_name="split_text")
     run = make_run(spec=WorkflowSpec(name="w", entry=node.name, nodes=[node]), stage="finalize", workflow_id="genome-v1",
-                   mga={node.name: {"status": "passed"}}, validation={"ok": True})
+                   mga={node.name: {"status": "passed"}}, validation={"ok": True},
+                   catalog_sources={node.name: R.record(cat(tmp_path).get_function("split_text", 1))})
     out = save(run, capsys, workflow=False)
     assert [(x["name"], x["version"], x["created"]) for x in out["saved"]] == [("split_words", 1, True)]
     assert meta(tmp_path, "split_words", 1)["derived_from"] == "split_text@v1"

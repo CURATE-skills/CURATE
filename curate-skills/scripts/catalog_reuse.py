@@ -43,11 +43,15 @@ def label(name: str, version: int) -> str:
 def search_lines(store: Store, query: str, k: int, mode: str, warnings: list[str]) -> list[str]:
     """`[name@vN] name: description | inputs=[..] | outputs=[..] | versions: 1, 2` (the latest version's
     example file names), as mca-candidates.md expects them."""
-    out = []
+    import catalog_transfer
+    out, imported = [], None
     for h in catalog_search.search(store, query, k=k, mode=mode, warnings=warnings):
+        imported = catalog_transfer.imported_versions(store) if imported is None else imported
         versions = ", ".join(map(str, store.function_versions(h["name"])))
         out.append(f"[{label(h['name'], h['version'])}] {h['name']}: {h['description']} | inputs={h['inputs']} "
-                   f"| outputs={h['outputs']} | versions: {versions}")
+                   f"| outputs={h['outputs']} | versions: {versions}"
+                   + (" | imported: verified on the machine that saved it, stub-tested here before it runs"
+                      if label(h["name"], h["version"]) in imported else ""))
     return out
 
 

@@ -410,9 +410,21 @@ def _stale(state: dict, nodes: list[FunctionSpec]) -> list[dict]:
 
 
 def _nodes(state: dict) -> list[FunctionSpec]:
+    """The steps, each with a catalog_id (name@v<N>) only if this session checked it against this catalog
+    (state "catalog_sources", made at reuse): a catalog_id that came with the spec (an imported workflow, a
+    version from elsewhere) names a function of the catalog it was saved in, which may not be this one's."""
     if not state.get("spec"):
         raise InputError("this session has no workflow spec yet")
-    return WorkflowSpec.model_validate(state["spec"]).nodes
+    sources = state.get("catalog_sources") or {}
+    out = []
+    for n in WorkflowSpec.model_validate(state["spec"]).nodes:
+        parsed = catalog_reuse.parse(n.catalog_id)
+        if parsed and parsed[1]:
+            src = sources.get(n.name)
+            if not (isinstance(src, dict) and catalog_reuse.label(src.get("name"), src.get("version")) == n.catalog_id):
+                n = n.model_copy(update={"catalog_id": None})
+        out.append(n)
+    return out
 
 
 def _store(state: dict) -> Store:

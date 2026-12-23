@@ -232,13 +232,14 @@ def test_the_origin_survives_a_second_revision(make_run, capsys, tmp_path):
         fn("split_words", source="adapt", catalog_id="split_text@v1", origin_kind="catalog", origin_name="split_text"),
         FunctionSpec(name="old_style", source="adapt", catalog_id="split_text@v1", origin_kind="catalog",
                      origin_name="split_text", code="def old_style(folder, input1):\n    faasr_log('x')\n")])
+    rec = R.record(s.get_function("split_text", 1))
     run = skeleton_run(make_run, FunctionSpec(name="split_words"), FunctionSpec(name="old_style"),
-                       prior_spec=json.loads(prior.model_dump_json()))
+                       prior_spec=json.loads(prior.model_dump_json()),
+                       catalog_sources={"split_words": rec, "old_style": rec})  # from the round before
     out = apply(run, capsys, [{"node": "split_words", "decision": "adapt", "adapt_from": "cached", "adaptation_notes": "y"},
                               {"node": "old_style", "decision": "cached"}])
     got = {c["name"]: (c["source"], c["origin_kind"], c["catalog_id"]) for c in out["candidates"]}
     assert got == {"split_words": ("adapt", "cache", "split_text@v1"), "old_style": ("adapt", "cache", "split_text@v1")}
-    rec = R.record(s.get_function("split_text", 1))
     assert state(run)["catalog_sources"] == {"split_words": rec, "old_style": rec}
     # the version is gone in a later round: the record it had is kept
     shutil.rmtree(tmp_path / "catalog/functions/split_text")

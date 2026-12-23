@@ -468,13 +468,16 @@ def test_curate_catalog_skill_commands_run_as_documented(saved, tmp_path):
     assert "Bash(uv run --quiet ${CLAUDE_PLUGIN_ROOT}/scripts/catalog_cmd.py *)" in text_
     assert "disable-model-invocation: true" in text_ and "catalog.py" not in text_.replace("catalog_cmd.py", "")
     rows = re.findall(r"`(catalog_cmd\.py [^`]+)`", text_)
-    assert {r.split()[1] for r in rows} == {"where", "list", "show", "search", "init", "label"}
-    assert "Not here yet: `export` and `import`" in text_ and "rebuilding a saved workflow" in text_
+    assert {r.split()[1] for r in rows} == {"where", "list", "show", "search", "init", "label", "export", "import"}
+    assert "Not here yet: rebuilding a saved workflow" in text_
     (tmp_path / ".curate").mkdir(exist_ok=True)
     (tmp_path / ".curate" / "catalog-label.txt").write_text("keywords: split, chunks\n")
-    fill = {"<query>": "count words", "<name>": "split", " [--functions \\| --workflows]": " --workflows"}
+    fill = {"<query>": "count words", "<name>": "split", " [--functions \\| --workflows]": " --workflows",
+            "<dir>": str(tmp_path / "exported"), "<that file>": str(tmp_path / "choices.txt")}
+    (tmp_path / "choices.txt").write_text("")
     suffix = " --config-catalog-dir '${user_config.catalog_dir}'"
-    for row in rows:
+    order = {"export": 0, "import": 1}
+    for row in sorted(rows, key=lambda r: order.get(r.split()[1], -1)):
         cmd = row
         for k, v in fill.items():
             cmd = cmd.replace(k, v)

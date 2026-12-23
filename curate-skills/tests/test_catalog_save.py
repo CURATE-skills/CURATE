@@ -10,6 +10,7 @@ import pytest
 import catalog
 import catalog_save as V
 import catalog_search
+import catalog_reuse as R
 import catalog_store as CS
 import function_hash as H
 import spec as S
@@ -34,8 +35,21 @@ def session(make_run):
     def _make(*nodes, workflow_id="word-count-v1", statuses=None, **state):
         spec = WorkflowSpec(name="word_count", entry=nodes[0].name, nodes=list(nodes))
         mga = {n.name: {"status": (statuses or {}).get(n.name, "passed")} for n in nodes}
-        return make_run(spec=spec, stage="finalize", workflow_id=workflow_id, mga=mga,
-                        validation={"ok": True, "level": "faasr_py"}, **state)
+        run = make_run(spec=spec, stage="finalize", workflow_id=workflow_id, mga=mga,
+                       validation={"ok": True, "level": "faasr_py"}, **state)
+        if "catalog_sources" not in state:  # what reuse recorded for a step it took from this catalog
+            s = json.loads((run / "state.json").read_text())
+            sources = {}
+            for n in nodes:
+                parsed = R.parse(n.catalog_id)
+                if n.origin_kind == "catalog" and parsed and parsed[1]:
+                    try:
+                        sources[n.name] = R.record(CS.Store(s["catalog_dir"]).get_function(*parsed))
+                    except CS.StoreError:
+                        pass
+            s["catalog_sources"] = sources
+            (run / "state.json").write_text(json.dumps(s))
+        return run
     return _make
 
 

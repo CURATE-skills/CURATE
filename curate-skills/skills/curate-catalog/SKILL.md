@@ -1,7 +1,7 @@
 ---
 name: curate-catalog
-description: Inspect the CURATE catalog — where it is, list, show and search its functions and workflows, change their descriptions and keywords, initialise an empty one — e.g. to start an experiment from an empty catalog.
-argument-hint: "where | list [--functions | --workflows] | show <name> | search <query> | label <name> | init"
+description: Inspect the CURATE catalog — where it is, list, show and search its functions and workflows, change their descriptions and keywords, initialise an empty one, export and import — e.g. to start an experiment from an empty or seeded catalog.
+argument-hint: "where | list [--functions | --workflows] | show <name> | search <query> | label <name> | init | export <dir> [names...] | import <dir>"
 disable-model-invocation: true
 allowed-tools: Read, Bash(uv run --quiet ${CLAUDE_PLUGIN_ROOT}/scripts/catalog_cmd.py *)
 ---
@@ -30,6 +30,8 @@ Arguments: `$ARGUMENTS`
 | `search <query>` | `catalog_cmd.py search --query "<query>" --k 5` — wide (the search reuse does); add `--keywords` to search the keywords only |
 | `label <name>` | see below |
 | `init` | `catalog_cmd.py init` |
+| `export <dir> [names]` | `catalog_cmd.py export <dir>` — the whole catalog; or add `--functions <name or name@vN>...` and/or `--workflows <name or name-vN>...` (a workflow brings the function versions it uses). If it refuses because files hold the home folder's path, show the list and ask before repeating it with `--allow-home-path` |
+| `import <dir>` | see below |
 
 Every command prints JSON with a `lines` list: show those lines to the user as they are. Add
 `--catalog-dir <dir>` (also after the subcommand) when the user names a folder.
@@ -41,8 +43,22 @@ Every command prints JSON with a `lines` list: show those lines to the user as t
 script says the name is both). Never put the user's text on the command line. It makes no new version, and
 later saves keep the user's text.
 
-Not here yet: `export` and `import` (a later release), and rebuilding a saved workflow into a project. There
-is no delete command: tell the user to remove folders under `<catalog>/functions/` or `<catalog>/workflows/`
+**Importing (`import <dir>`): nothing is written until the user confirms a plan.**
+
+1. Run `catalog_cmd.py import <dir>` and show its lines. It writes nothing.
+2. If it lists choices (a function of the export whose name is taken here by another function), ask the user
+   with AskUserQuestion, one question per function: **another name** (recommended; ask for the name) or
+   **next version**. Write the answers, one per line (`split: name split_words` or `split: next`), to a new
+   file under `/tmp/` (for example `/tmp/curate-import-choices-<a few random letters>.txt`), never in the
+   project. Run `catalog_cmd.py import <dir> --choices <that file>` and show the completed plan; it still
+   writes nothing. With no choices, skip this step.
+3. Ask the user to confirm that plan. Only if they do, run the same command with `--confirm <plan ID>` added
+   (and the same `--choices` file). If it says the catalog changed meanwhile, show the new plan and ask again.
+
+Imported functions were verified where they were saved, not here; a session that reuses one stub-tests it
+here before it runs.
+
+Not here yet: rebuilding a saved workflow into a project. There is no delete command: tell the user to remove folders under `<catalog>/functions/` or `<catalog>/workflows/`
 by hand if they want to; `/curate-skills:curate-doctor` then reports any workflow that used them.
 
 **The older layout.** Entries of the older catalog layout (`functions/<id>.json`, `workflows/<id>.json`) are
@@ -57,6 +73,6 @@ starts, so changing these later does not affect a run in progress.
 ## Experiments
 
 - Empty catalog: launch with `CURATE_CATALOG_DIR=$(mktemp -d)`, or `/curate --catalog <empty dir> …`.
-- Seeded catalog: not possible in this release. The E2 MapReduce seed in the plugin
-  (`tests/fixtures/catalog-e2-mapreduce/`) is in the older layout, which is not read; it becomes an export
-  that `import` can read once import is here.
+- Seeded catalog: `import <an export>` into a fresh folder, then run /curate with `--catalog <that folder>`.
+  The E2 MapReduce seed in the plugin (`tests/fixtures/catalog-e2-mapreduce/`) is still in the older layout,
+  which import refuses; it becomes an export in a later release.

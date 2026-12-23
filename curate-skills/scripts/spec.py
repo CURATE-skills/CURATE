@@ -63,6 +63,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
 import catalog as catalog_mod
 import catalog_reuse
+import function_hash
 import catalog_store
 from cwl import base as BASE  # noqa: E402  (the workflow's base image)
 from curate_models import (
@@ -1017,8 +1018,12 @@ def candidate_summary(n: FunctionSpec) -> dict:
 
 def catalog_sources(spec: WorkflowSpec, store: "catalog_store.Store", earlier: dict, notes: list[str]) -> dict:
     """{step: record} for each step that came from a catalog function (catalog_reuse.record): what Gate 5
-    compares the step with, to link it unchanged. Read from the catalog now; a step that kept its origin
-    from an earlier round (cached, or adapted again) keeps the record it had if the version is gone."""
+    compares the step with, to link it unchanged, and takes as its origin. A step chosen from this catalog
+    now (origin_kind "catalog") is read from it. A step that kept its catalog_id from before (cached,
+    adapted again, or a version from another catalog, e.g. imported) names a version of the catalog it was
+    saved in: it counts only if this catalog's version is shown to be that one: an earlier record of this
+    session with the same hashes, the step's own code and interface, or a version here that records it as
+    its derived_from and has the step's code. Otherwise Gate 5 saves the step by the usual rules."""
     earlier_by_id = {catalog_reuse.label(r["name"], r["version"]): r for r in earlier.values()
                      if isinstance(r, dict) and {"name", "version"} <= set(r)}
     out = {}
@@ -1027,13 +1032,35 @@ def catalog_sources(spec: WorkflowSpec, store: "catalog_store.Store", earlier: d
         if parsed is None or parsed[1] is None:  # none, or an id of the older layout
             continue
         try:
-            out[n.name] = catalog_reuse.load(store, n.catalog_id)[1]
+            rec = catalog_reuse.load(store, n.catalog_id)[1]
         except catalog_reuse.CannotReuse as e:
             if n.catalog_id in earlier_by_id:
                 out[n.name] = earlier_by_id[n.catalog_id]
             else:
                 notes.append(f"{n.name}: its origin {n.catalog_id} cannot be read ({e}); Gate 5 saves it by the usual rules")
+            continue
+        if n.origin_kind == "catalog" or _same_origin(store, n, rec, earlier_by_id.get(n.catalog_id)):
+            out[n.name] = rec
+        else:
+            notes.append(f"{n.name}: its origin {n.catalog_id} is not shown to be this catalog's {n.catalog_id} (it may "
+                         "come from another catalog); Gate 5 saves it by the usual rules")
     return out
+
+
+def _same_origin(store: "catalog_store.Store", n: FunctionSpec, rec: dict, earlier: dict | None) -> bool:
+    if earlier and (earlier.get("code_hash"), earlier.get("spec_hash")) == (rec["code_hash"], rec["spec_hash"]):
+        return True
+    try:
+        if function_hash.code_hash(n.code or "") == rec["code_hash"] and function_hash.spec_hash(n) == rec["spec_hash"]:
+            return True
+        code = function_hash.code_hash(n.code or "")
+    except (TypeError, ValueError):
+        return False
+    label = catalog_reuse.label(rec["name"], rec["version"])
+    for got in store.read_all()[0]:
+        if got["meta"].get("derived_from") == label and got["meta"].get("code_hash") == code:
+            return True
+    return False
 
 
 def adaptation_notes(spec: WorkflowSpec, enriched: WorkflowSpec, by_node: dict) -> dict:
@@ -2809,6 +2836,19 @@ def _origin(n: FunctionSpec) -> str:
     return tag
 
 
+def _imported(s: dict, spec: WorkflowSpec) -> set[str]:
+    """The steps reused or adapted from a catalog version that an import wrote (catalog_transfer.py)."""
+    steps = {n.name: n.catalog_id for n in spec.nodes if n.origin_kind == "catalog" and n.catalog_id}
+    if not steps:
+        return set()
+    try:
+        import catalog_transfer
+        have = catalog_transfer.imported_versions(reuse_store(s))
+    except (catalog_store.StoreError, OSError):
+        return set()
+    return {step for step, cid in steps.items() if cid in have}
+
+
 def _last_line(text: Optional[str], limit: int = 240) -> str:
     """Last meaningful line of a stub-test tail, for a one-line gate note."""
     lines = [l.strip() for l in (text or "").splitlines() if l.strip() and not l.startswith("===")]
@@ -2899,8 +2939,10 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
     if gate == 2:
         out += [f"## Gate 2 — Candidates and data flow  (iteration {s['iteration']}/{s['max_iterations']})",
                 "", f"**{spec.name}** — {spec.description}", "", "```text"]
+        imported = _imported(s, spec)
         for n in order:
-            out += [f"{n.name}  {_origin(n)}{_rank_tag(n)}",
+            out += [f"{n.name}  {_origin(n)}"
+                    + (" (imported; stub-tested here before it runs)" if n.name in imported else "") + _rank_tag(n),
                     f"  in:  {_plain_names(n.inputs)}",
                     f"  out: {_plain_names(n.outputs)}",
                     f"  packages: {', '.join(n.dependencies) or '—'} · secrets: {', '.join(n.secrets) or '—'}", ""]
