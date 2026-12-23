@@ -1,7 +1,7 @@
 ---
 name: curate-catalog
-description: Inspect the CURATE catalog — where it is, list, show and search its functions and workflows, change their descriptions and keywords, initialise an empty one, export and import — e.g. to start an experiment from an empty or seeded catalog.
-argument-hint: "where | list [--functions | --workflows] | show <name> | search <query> | label <name> | init | export <dir> [names...] | import <dir>"
+description: Inspect the CURATE catalog — where it is, list, show and search its functions and workflows, change their descriptions and keywords, initialise an empty one, export and import, and rebuild a saved workflow into a project to deploy it — e.g. to start an experiment from an empty or seeded catalog.
+argument-hint: "where | list [--functions | --workflows] | show <name> | search <query> | label <name> | init | export <dir> [names...] | import <dir> | rebuild <workflow-id>"
 disable-model-invocation: true
 allowed-tools: Read, Bash(uv run --quiet ${CLAUDE_PLUGIN_ROOT}/scripts/catalog_cmd.py *)
 ---
@@ -32,6 +32,7 @@ Arguments: `$ARGUMENTS`
 | `init` | `catalog_cmd.py init` |
 | `export <dir> [names]` | `catalog_cmd.py export <dir>` — the whole catalog; or add `--functions <name or name@vN>...` and/or `--workflows <name or name-vN>...` (a workflow brings the function versions it uses). If it refuses because files hold the home folder's path, show the list and ask before repeating it with `--allow-home-path` |
 | `import <dir>` | see below |
+| `rebuild <workflow-id>` | see below |
 
 Every command prints JSON with a `lines` list: show those lines to the user as they are. Add
 `--catalog-dir <dir>` (also after the subcommand) when the user names a folder.
@@ -58,7 +59,24 @@ later saves keep the user's text.
 Imported functions were verified where they were saved, not here; a session that reuses one stub-tests it
 here before it runs.
 
-Not here yet: rebuilding a saved workflow into a project. There is no delete command: tell the user to remove folders under `<catalog>/functions/` or `<catalog>/workflows/`
+**Rebuilding a saved workflow into a project (`rebuild <workflow-id>`), to deploy it.** Code imported from
+another catalog runs on this machine for its stub test, so nothing runs until the user says yes.
+
+1. Run `catalog_cmd.py rebuild <workflow-id> --project-dir <project>` (the project: the current folder unless
+   the user names one) and show its lines. It writes and runs nothing. If it refuses, show the `error` and stop.
+2. If `to_test` is empty, nothing is tested: run it again with `--confirm <plan ID>` added. Otherwise ask with
+   AskUserQuestion whether to run those stub tests (the lines list every step that runs, which are imported,
+   their code and the secrets they declare): **Run the tests** or **Stop**. Only on yes, run it again with
+   `--confirm <plan ID>`. On Stop, nothing is put into the project.
+3. Show its lines. If `stopped` is `failed`, stop there. If it is `not tested here`, ask with AskUserQuestion,
+   using its `options`: **Give test data** (ask for a folder of input files, then go back to step 1 with
+   `--test-data <folder>` added: the plan is shown again), **Continue anyway** (run the step 2 command again
+   with `--continue-untested` added; it is recorded, and "Start this run?" says so), or **Stop**.
+4. When it is in the project, tell the user: `/curate --start-at deploy --workflow <workflow-id>`.
+
+The test data folder is only read; its files are never copied into the catalog, the project or an export.
+
+There is no delete command: tell the user to remove folders under `<catalog>/functions/` or `<catalog>/workflows/`
 by hand if they want to; `/curate-skills:curate-doctor` then reports any workflow that used them.
 
 **The older layout.** Entries of the older catalog layout (`functions/<id>.json`, `workflows/<id>.json`) are

@@ -28,10 +28,14 @@ Usage (prints JSON {"ok": ..., "lines": [...]}: print "lines" as they are; exit 
   catalog_cmd.py import EXPORT [--choices F]  the plan: what would happen, and its ID; writes nothing
   catalog_cmd.py import EXPORT [--choices F] --confirm ID
                                            write that plan, if it is still the plan now (catalog_transfer.py)
+  catalog_cmd.py rebuild WORKFLOW-ID [--project-dir P] [--test-data DIR]
+                                           the plan: the imported functions to stub-test here first, the
+                                           steps that would run, and its ID; writes and runs nothing
+  catalog_cmd.py rebuild WORKFLOW-ID [--project-dir P] [--test-data DIR] --confirm ID [--continue-untested]
+                                           test, then put the version into the project's workflows/
+                                           (catalog_rebuild.py)
 Each takes --catalog-dir DIR, --config-catalog-dir VALUE and --session S (the folder order: catalog.py
 resolve_catalog_dir). Read commands never create the folder or the lock file.
-
-Not here yet: rebuilding a saved workflow into a project (step 13, commit 9c).
 """
 from __future__ import annotations
 
@@ -46,6 +50,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+import catalog_rebuild
 import catalog_search
 import catalog_store
 import catalog_transfer
@@ -570,6 +575,28 @@ def cmd_import(store: Store, source: str, args) -> dict:
     return {"ok": True, "plan": got["plan"]["id"], "written": done, "record": got["record"], "lines": lines}
 
 
+def cmd_rebuild(store: Store, source: str, args) -> dict:
+    _check(store)
+    lines = _header(store, source)
+    project = Path(args.project_dir or ".").resolve()
+    try:
+        if not args.confirm:
+            p = catalog_rebuild.plan(store, args.workflow_id, project, args.test_data)
+            return {"ok": True, "plan": p["id"], "to_test": p["to_test"], "running": p["running"],
+                    "in_project": p["in_project"], "lines": lines + [""] + p["lines"]}
+        got = catalog_rebuild.run(store, args.workflow_id, project, args.confirm, args.test_data,
+                                  args.continue_untested)
+    except catalog_rebuild.PlanChanged as e:
+        return {"ok": False, "error": str(e), "lines": lines + [""] + str(e).splitlines()}
+    res = {"ok": not got.get("stopped"), "stopped": got.get("stopped"), "written": got["written"],
+           "failed": got["failed"], "untested": got["untested"], "missing": got.get("missing") or [],
+           "results": {s: r["result"] for s, r in got["tested"].items()},
+           "lines": lines + [""] + catalog_rebuild.result_lines(got)}
+    if got.get("stopped") == "not tested here":
+        res["options"] = ["Give test data (--test-data <folder>)", "Continue anyway", "Stop"]
+    return res
+
+
 # ── the command line ─────────────────────────────────────────────────────────
 
 def _text(args) -> str:
@@ -617,6 +644,13 @@ def main(argv=None) -> int:
     sp.add_argument("export")
     sp.add_argument("--choices", help="the user's choices, one per line: '<function>: next' or '<function>: name <new>'")
     sp.add_argument("--confirm", metavar="ID", help="write the plan with this ID")
+    sp = sub.add_parser("rebuild", parents=[common])
+    sp.add_argument("workflow_id")
+    sp.add_argument("--project-dir", help="the project to put the version into (default: here)")
+    sp.add_argument("--test-data", help="a folder of input files for the steps' stub tests (only read)")
+    sp.add_argument("--confirm", metavar="ID", help="run the tests and rebuild, for the plan with this ID")
+    sp.add_argument("--continue-untested", action="store_true",
+                    help="put the version into the project although an imported step was not tested here (recorded)")
     args = p.parse_args(argv)
     if runstate.resolve_args(args, "session"):
         return 2
@@ -647,10 +681,12 @@ def main(argv=None) -> int:
             result = cmd_export(store, source, args)
         elif args.cmd == "import":
             result = cmd_import(store, source, args)
+        elif args.cmd == "rebuild":
+            result = cmd_rebuild(store, source, args)
         else:
             result = cmd_doctor(store, source)
         result.update(catalog_dir=str(root), catalog_dir_source=source)
-    except catalog_transfer.TransferError as e:
+    except (catalog_transfer.TransferError, catalog_rebuild.RebuildRefused) as e:
         print(json.dumps({"ok": False, "error": str(e), "lines": str(e).splitlines()}, ensure_ascii=False))
         return 2
     except (InputError, StoreError, OSError, ValueError) as e:

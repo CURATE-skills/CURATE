@@ -410,8 +410,10 @@ def imported_versions(store: Store) -> dict[str, dict]:
     for r in import_records(store):
         for f in r.get("functions") or []:
             if f.get("created") and isinstance(f.get("to"), dict):
-                out[label(f["to"]["name"], f["to"]["version"])] = {"imported_at": r.get("started"),
-                                                                    "exported_at": r.get("exported_at")}
+                out[label(f["to"]["name"], f["to"]["version"])] = {
+                    "imported_at": r.get("started"), "exported_at": r.get("exported_at"),
+                    "export_path": r.get("export_path"), "code_hash": (f.get("from") or {}).get("code_hash"),
+                    "spec_hash": (f.get("from") or {}).get("spec_hash")}
     return out
 
 
@@ -708,7 +710,7 @@ def run_import(store: Store, export_: dict, choices: dict | None, confirm: str) 
             return {"plan": p, "written": [], "record": None}
         started = _now()
         record = {"format": FORMAT, "started": started, "exported_at": export_["manifest"].get("exported_at"),
-                  "export": export_["digest"], "status": "started",
+                  "export": export_["digest"], "export_path": str(export_["root"]), "status": "started",
                   "functions": [{"from": {"name": f["their"], "version": x["from"], "code_hash": x["hashes"][0],
                                           "spec_hash": x["hashes"][1]},
                                  "to": {"name": f["target"], "version": x["to"]}, "created": x["created"]}

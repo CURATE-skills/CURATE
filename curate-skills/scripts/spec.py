@@ -2246,6 +2246,7 @@ def _start_deploy(args) -> dict:
         "settings": {},
         **({"warnings": [f"`{vdir.parent}` had no {ids.WORKFLOWS_MARKER} file (the version was copied here); starting "
                          "adds it, and a .gitignore if there is none"]} if unmarked else {}),
+        **({"imported": imported} if (imported := _imported_note(project, wid, vhash)) else {}),
     }
     if args.dry_run:
         return preview
@@ -2271,6 +2272,16 @@ def _start_deploy(args) -> dict:
     save_state(d, state)
     return {"ok": True, "run": str(d), "run_id": rid, "reference": ref, **preview, "stage": "deploy",
             "next_skill": next_skill(state)}
+
+
+def _imported_note(project: Path, wid: str, vhash: str) -> list[str]:
+    """For "Start this run?": a version rebuilt from the catalog says which of its functions were imported
+    from another catalog and whether each was stub-tested here (catalog_rebuild.start_lines). Never blocks."""
+    try:
+        import catalog_rebuild
+        return catalog_rebuild.start_lines(project, wid, vhash)
+    except Exception as e:  # noqa: BLE001 — the question is asked anyway
+        return [f"whether its functions were imported from another catalog could not be read ({e})"]
 
 
 def _check_copied_version(st: dict, snap: dict, copied: dict) -> None:
@@ -2478,6 +2489,9 @@ def start_summary(at: str, p: dict) -> str:
     st = p.get("settings") or {}
     if st:
         lines.append("- Settings: " + ", ".join(f"{k} = {v['value']} ({v['source']})" for k, v in st.items()))
+    if p.get("imported"):
+        lines.append("- Imported from another catalog (code written elsewhere):")
+        lines += [f"  - {x}" for x in p["imported"]]
     lines += [f"- Note: {w}" for w in p.get("warnings") or []]
     return "\n".join(lines)
 

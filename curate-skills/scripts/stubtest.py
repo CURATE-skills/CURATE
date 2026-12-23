@@ -35,6 +35,10 @@ Modes (default: the run's pinned state.stubtest_mode):
   parity  original CURATE behaviour: rank 1 only, no dependency install, and a
           ModuleNotFoundError counts as a pass when deps.txt declares packages.
 
+Environment: everything but the deploy and provider credentials in SCRUBBED_ENV. A rebuild testing
+code imported from another catalog (catalog_rebuild.py, run_stubtest(only_secrets=True)) gives the
+code the system's variables (SYSTEM_ENV) and only the secrets its step declares.
+
 Prints JSON {"ok": ...}; exit 0 pass, 1 fail, 2 bad input. Always writes
 functions/<node>/stubtest.log (the result JSON, a blank line, then the output).
 """
@@ -103,9 +107,24 @@ def _uv_cmd(deps_file: Path, with_deps: bool) -> list[str]:
     return cmd + ["python"]
 
 
-def _env() -> dict:
+# With `only_secrets` (a rebuild testing code from another catalog): the system's own variables, for uv,
+# Python, the network and certificates, and of everything else only the secrets the step declares.
+SYSTEM_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM", "TZ", "SSL_CERT_FILE",
+              "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+              "ALL_PROXY", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_TOOL_DIR", "UV_NO_CACHE", "UV_OFFLINE",
+              "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+              "XDG_CONFIG_HOME", "MPLBACKEND", "SYSTEMROOT")
+
+
+def _env(only_secrets: list[str] | None = None) -> dict:
     scrubbed = {n.upper() for n in SCRUBBED_ENV}  # any spelling: S3_ACCESSKEY too
-    env = {k: v for k, v in os.environ.items() if k.upper() not in scrubbed}
+    if only_secrets is not None:
+        keep = {n.upper() for n in SYSTEM_ENV}
+        env = {k: v for k, v in os.environ.items()
+               if (k.upper() in keep or k.upper().startswith("LC_")) and k.upper() not in scrubbed}
+        env.update({k: os.environ[k] for k in only_secrets if k in os.environ and k.upper() not in scrubbed})
+    else:
+        env = {k: v for k, v in os.environ.items() if k.upper() not in scrubbed}
     env.setdefault("MPLBACKEND", "Agg")
     return env
 
@@ -210,7 +229,7 @@ def plain_call(spec: dict, node_name: str, rank: int, node_dir: Path, dirs: list
 
 
 def _run_plain(session: Path, spec: dict, node: dict, node_dir: Path, deps_file: Path, strict: bool,
-               timeout: int, result: dict, finish) -> dict:
+               timeout: int, result: dict, finish, only_secrets: list[str] | None = None) -> dict:
     name = node["name"]
     upstream = upstream_dirs(spec, name, session)
     dirs = [node_dir / "test_output", node_dir / "test_data"] + [Path(d) for d in upstream]
@@ -222,7 +241,7 @@ def _run_plain(session: Path, spec: dict, node: dict, node_dir: Path, deps_file:
         shutil.rmtree(node_dir / "test_output", ignore_errors=True)
         try:
             sync = subprocess.run(cmd + ["-c", "pass"], cwd=node_dir, capture_output=True, text=True,
-                                  timeout=ENV_SYNC_TIMEOUT, env=_env())
+                                  timeout=ENV_SYNC_TIMEOUT, env=_env(only_secrets))
         except subprocess.TimeoutExpired:
             return finish(f"Installing dependencies from {deps_file.name} timed out after {ENV_SYNC_TIMEOUT}s")
         if sync.returncode != 0:
@@ -246,7 +265,7 @@ def _run_plain(session: Path, spec: dict, node: dict, node_dir: Path, deps_file:
         call_path.write_text(json.dumps(call, indent=2))
         try:
             proc = subprocess.run(cmd + ["-c", PLAIN_SCRIPT, os.path.relpath(call_path, node_dir)], cwd=node_dir,
-                                  capture_output=True, text=True, timeout=timeout, env=_env())
+                                  capture_output=True, text=True, timeout=timeout, env=_env(only_secrets))
             text = "\n".join(p for p in ["\n".join(warns), proc.stdout, proc.stderr] if p)
             ok = proc.returncode == 0
         except subprocess.TimeoutExpired as exc:
@@ -276,7 +295,10 @@ def _run_plain(session: Path, spec: dict, node: dict, node_dir: Path, deps_file:
     return finish(tail)
 
 
-def run_stubtest(session: Path, node_name: str, mode: str | None = None, timeout: int = 60) -> dict:
+def run_stubtest(session: Path, node_name: str, mode: str | None = None, timeout: int = 60,
+                 only_secrets: bool = False) -> dict:
+    """`only_secrets`: the code sees the system's variables and only the secrets its step declares
+    (catalog_rebuild.py, for code imported from another catalog); else everything but SCRUBBED_ENV."""
     state_path = session / "state.json"
     if not state_path.exists():
         raise InputError(f"{state_path} not found")
@@ -310,7 +332,8 @@ def run_stubtest(session: Path, node_name: str, mode: str | None = None, timeout
         return finish(NOT_PLAIN.format(node=node_name, problems="\n".join(
             f"- {p}" for p in PC.plain_problems(code))))
     result.update(harness="plain", returns=[], empty_external_inputs=[], missing_inputs=[])
-    return _run_plain(session, spec, node, node_dir, deps_file, strict, timeout, result, finish)
+    return _run_plain(session, spec, node, node_dir, deps_file, strict, timeout, result, finish,
+                      list(node.get("secrets") or []) if only_secrets else None)
 
 
 def main(argv=None) -> int:
