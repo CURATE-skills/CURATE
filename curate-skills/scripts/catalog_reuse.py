@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 
 import catalog_search
-from catalog_store import DamagedVersion, Store, StoreError, old_entries, stored_function
+from catalog_store import DamagedVersion, Store, StoreError, old_layout_note, stored_function
 from curate_models import FunctionSpec
 
 ID = re.compile(r"([a-z0-9_]+)(?:@v([1-9][0-9]*))?")
@@ -55,9 +55,7 @@ def catalog_note(store: Store) -> str | None:
     """Why nothing can be reused, when the catalog has no function in the new layout; else None."""
     if store.function_names():
         return None
-    old = old_entries(store.root)["functions"]
-    return (f"No reusable functions in {store.root}"
-            + (f" ({old} function{'s' * (old != 1)} of the older layout are there; they are not used)." if old else "."))
+    return old_layout_note(store.root, False) or f"No reusable functions in {store.root}."
 
 
 def record(got: dict) -> dict:

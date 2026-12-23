@@ -233,8 +233,9 @@ def check_catalog(r: Report, flag, env, config):
         elif os.access(path, os.W_OK | os.X_OK):
             r.add("core", "catalog folder", "ok", f"{path} (from {source}), writable")
         else:
-            r.add("core", "catalog folder", "fail", f"{path} (from {source}) is not writable; finalize "
-                  "saves verified functions there. Fix its permissions or set CURATE_CATALOG_DIR.")
+            r.add("core", "catalog folder", "fail", f"{path} (from {source}) is not writable: Gate 4 cannot "
+                  "approve a new version (it reserves the number there) and Gate 5 cannot save. Fix its "
+                  "permissions or set CURATE_CATALOG_DIR.")
         return
     parent = path.parent
     while not parent.exists() and parent != parent.parent:
@@ -244,6 +245,29 @@ def check_catalog(r: Report, flag, env, config):
     else:
         r.add("core", "catalog folder", "fail", f"{path} (from {source}) can't be created: {parent} is not "
               "writable. Set CURATE_CATALOG_DIR to a writable folder.")
+
+
+def check_catalog_contents(r: Report, uv: str | None, flag, env, config):
+    """What is in the catalog (catalog_cmd.py doctor, read-only): its format, damaged versions, links that
+    do not resolve, reservations nothing was published under, leftovers, the lock, older-layout files.
+    A damaged version or a broken link is a warning: it stops nothing (reuse and rebuild leave it out)."""
+    path, _ = resolve_catalog(flag, env, config)
+    if not path.is_dir():
+        return  # check_catalog said what happens
+    if not uv:
+        r.add("catalog", "contents", "warn", "not checked: the catalog checks need uv (see above).")
+        return
+    code, out, err = _run([uv, "run", "--quiet", str(SCRIPT_DIR / "catalog_cmd.py"), "doctor", "--catalog-dir",
+                           str(path)], timeout=UV_TIMEOUT)
+    try:
+        rows = json.loads(out)["checks"]
+    except (ValueError, KeyError, TypeError):
+        r.add("catalog", "contents", "warn", f"not checked: catalog_cmd.py doctor failed ({_tail(err or out)}).")
+        return
+    for row in rows:
+        if row["check"] == "folder" and row["status"] == "ok":
+            continue  # the core row above says it
+        r.add("catalog", row["check"], row["status"], row["text"])
 
 
 def check_gitignore(r: Report, project: Path):
@@ -713,6 +737,7 @@ def run_checks(args, env=None, claude_dir: Path | None = None, opener=None) -> R
     check_foreground(r, env)
     check_loaded_once(r, args.plugin_root, claude_dir, project)
     check_catalog(r, args.catalog_dir, env, args.config_catalog_dir)
+    check_catalog_contents(r, uv, args.catalog_dir, env, args.config_catalog_dir)
     check_gitignore(r, project)
     deploy = args.deploy or args.online
     pegasus = getattr(args, "pegasus", False)

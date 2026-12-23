@@ -95,7 +95,7 @@ def test_deploy_and_monitor_load_the_file(monkeypatch, envf, module):
 
 def _doctor(monkeypatch, envf, argv):
     for fn in ("check_hook_python", "check_uv_envs", "check_foreground", "check_loaded_once", "check_catalog",
-               "check_gitignore", "check_repo_online", "check_s3_online"):
+               "check_catalog_contents", "check_gitignore", "check_repo_online", "check_s3_online"):
         monkeypatch.setattr(doctor, fn, lambda r, *a, **k: None)
     monkeypatch.setattr(doctor, "check_uv", lambda r: "/bin/uv")
     monkeypatch.setattr(envfile, "default_path", lambda: envf)

@@ -203,7 +203,7 @@ def _args(**kw):
 def core_ok(monkeypatch):
     monkeypatch.setattr(doctor, "check_uv", lambda r: None)
     for fn in ("check_hook_python", "check_uv_envs", "check_foreground", "check_loaded_once", "check_catalog",
-               "check_gitignore"):
+               "check_catalog_contents", "check_gitignore"):
         monkeypatch.setattr(doctor, fn, lambda r, *a, **k: None)
     return monkeypatch
 

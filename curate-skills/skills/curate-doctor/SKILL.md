@@ -1,6 +1,6 @@
 ---
 name: curate-doctor
-description: Check that this machine is ready to run curate-skills — uv, the python3 the write-guard hook needs, Python 3.13 with CURATE's packages, the launch variable, the plugin loaded once, the catalog folder, .curate/ git-ignored — and, with --deploy, the deploy variables and a GitHub token. Read-only. Use it on your own when the user asks whether curate is set up, or when a curate command fails for an environment reason (core checks, and --deploy for deploy problems). --online contacts GitHub and S3 with the user's credentials: only when the user asks for it.
+description: Check that this machine is ready to run curate-skills — uv, the python3 the write-guard hook needs, Python 3.13 with CURATE's packages, the launch variable, the plugin loaded once, the catalog folder and what is in it (damaged versions, broken links, reservations nothing was published under, leftovers), .curate/ git-ignored — and, with --deploy, the deploy variables and a GitHub token. Read-only. Use it on your own when the user asks whether curate is set up, or when a curate command fails for an environment reason (core checks, and --deploy for deploy problems). --online contacts GitHub and S3 with the user's credentials: only when the user asks for it.
 argument-hint: "[--deploy [--online]] [--pegasus]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/doctor.py *)
 ---

@@ -137,6 +137,25 @@ def old_entries(root) -> dict:
     return {**n, "total": sum(n.values())}
 
 
+def _counted(n: dict) -> str:
+    parts = [f"{n[k]} {k[:-1] if n[k] == 1 else k}" for k in ("functions", "workflows") if n[k]]
+    extra = [x for x, c in (("versions/", n["versions"]), ("reservations.json", n["reservations"])) if c]
+    if not parts:
+        return "files (" + ", ".join(extra) + ")"
+    return " and ".join(parts) + (f", and {', '.join(extra)}" if extra else "")
+
+
+def old_layout_note(root, has_new: bool) -> str | None:
+    """The old-format message: once in each command's output, never remembered in a file."""
+    root, n = Path(root), old_entries(root)
+    if not n["total"]:
+        return None
+    if not has_new:
+        return (f"{root} has only entries of the older catalog layout ({_counted(n)}). This version of CURATE does "
+                "not read them: reuse finds nothing here, and they are not listed. They are left as they are.")
+    return f"{root} also has {_counted(n)} of the older layout; they are not read."
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -749,6 +768,18 @@ class Store:
         if description:
             after["description"] = description
         return before, after
+
+    def relabel_workflow(self, name: str, description: str) -> bool:
+        """Give a workflow the user's description, without a version (later saves keep it: it is not a
+        version's). True if workflow.json changed."""
+        with self.lock():
+            have = self.workflow_versions(name)
+            if not have:
+                raise StoreError(f"the catalog has no workflow {name}")
+            before, after = self.next_workflow_labels(name, have, description)
+            if after != before:
+                self._replace(self.workflow_dir(name) / "workflow.json", after)
+        return after != before
 
     def _workflow_described(self, name: str, version: int) -> str | None:
         try:

@@ -528,7 +528,7 @@ def test_auto_mode_bad_settings_file_is_skipped(tmp_path):
 def test_auto_mode_check_runs_only_with_deploy(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(doctor, "check_auto_mode_rules", lambda r, *a: seen.append(a))
-    for fn in ("check_uv_envs", "check_loaded_once", "check_catalog", "check_gitignore"):
+    for fn in ("check_uv_envs", "check_loaded_once", "check_catalog", "check_catalog_contents", "check_gitignore"):
         monkeypatch.setattr(doctor, fn, lambda r, *a: None)
     monkeypatch.setattr(doctor, "check_uv", lambda r: None)
     doctor.run_checks(_args(), env={}, claude_dir=tmp_path)
@@ -550,7 +550,7 @@ def all_ok(monkeypatch, tmp_path):
         return lambda r, *a, **k: r.add(group, name, "ok", "fine")
     monkeypatch.setattr(doctor, "check_uv", lambda r: (r.add("core", "uv", "ok", "fine"), "/bin/uv")[1])
     for fn in ("check_hook_python", "check_uv_envs", "check_foreground", "check_loaded_once", "check_catalog",
-               "check_gitignore"):
+               "check_catalog_contents", "check_gitignore"):
         monkeypatch.setattr(doctor, fn, ok("core", fn))
     monkeypatch.setattr(doctor, "check_auto_mode_rules", ok("deploy", "auto mode"))
     monkeypatch.setattr(doctor, "check_s3_online", ok("deploy", "s3"))

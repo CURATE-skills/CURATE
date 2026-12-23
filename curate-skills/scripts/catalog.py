@@ -1,12 +1,14 @@
 # /// script
 # requires-python = "==3.13.*"
-# dependencies = ["pydantic==2.11.7", "rank-bm25==0.2.2", "cwl-utils==0.47", "pyyaml==6.0.2"]
+# dependencies = ["pydantic==2.11.7", "cwl-utils==0.47", "pyyaml==6.0.2"]
 # ///
 # Copyright (c) 2026 Nolan Cutler. MIT License; see NOTICE.
 # Derived from CURATE-prototype src/faasr_agents/catalog/store.py,
 # src/faasr_agents/catalog/workflow_store.py and src/faasr_agents/orchestrator.py
 # (_do_save) (commit 3fd5c16092ddf97a28bc3b83088e23e7f1b0f140). See scripts/VENDORED.md.
-"""CURATE module catalog: BM25 search, save, import/export.
+"""CURATE module catalog, the older layout: Gate 5's save into it, until it is removed (step 13, commit 11).
+The catalog commands (where, init, list, show, search, label, doctor) are catalog_cmd.py, on the new
+catalog; they never read this layout.
 
 Catalog dir, first match wins:
   --catalog-dir  >  run's pinned state.catalog_dir (--run)  >  $CURATE_CATALOG_DIR
@@ -14,16 +16,9 @@ Catalog dir, first match wins:
 Layout: <dir>/functions/<uuid>.json and <dir>/workflows/<uuid>.json.
 
 Usage (prints JSON {"ok": ...}; exit 0 ok, 1 check failed, 2 bad input):
-  catalog.py where | init | list [--workflows]
-  catalog.py search --query Q [--k 5]
-  catalog.py search-nodes --run DIR [--k 5]
-  catalog.py get --id ID [--workflow]
-  catalog.py increment-usage --id ID [--workflow]
   catalog.py save-functions (--run DIR [--only-verified] | --spec FILE) [--dry-run]
   catalog.py save-workflow  (--run DIR | --spec FILE) [--dry-run] [--workflow-id ID]
                             (with --run: the version Gate 4 published, from the run's state)
-  catalog.py import PATH... [--dedupe-code] [--overwrite]
-  catalog.py export --out DIR [--ids ID...]
 """
 from __future__ import annotations
 
@@ -37,7 +32,6 @@ from pathlib import Path
 from typing import Optional
 
 from pydantic import ValidationError
-from rank_bm25 import BM25Okapi
 
 from plain_contract import is_plain
 from curate_models import (
@@ -153,55 +147,14 @@ class Catalog:
         hits = [e for e in self.workflows.values() if e.workflow_spec.name == name]
         return max(hits, key=lambda e: e.version or 0, default=None)
 
-    # ── search (from catalog/store.py) ──
-    def search(self, query: str, k: int = 5) -> list[tuple[float, CatalogEntry]]:
-        if not self.functions:
-            return []
-        entries = list(self.functions.values())
-        corpus = []
-        for e in entries:
-            spec = e.function_spec
-            corpus.append(
-                spec.name.split("_")
-                + spec.description.lower().split()
-                + e.keywords
-                + [inp.name for inp in spec.inputs]
-                + [out.name for out in spec.outputs]
-            )
-        bm25 = BM25Okapi(corpus)
-        scores = bm25.get_scores(query.lower().split())
-        ranked = sorted(zip(scores, entries), key=lambda x: x[0], reverse=True)
-        return [(float(score), entry) for score, entry in ranked[:k] if score > 0]
 
+# ── search query (from agents/fca.py) ────────────────────────────────────────
 
 def node_query(node) -> str:
     """Query for one workflow node, as built in agents/fca.py."""
     name_tokens = node.name.replace("_", " ")
     return (f"{name_tokens} {node.description} {' '.join(i.name for i in node.inputs)} "
             f"{' '.join(o.name for o in node.outputs)}")
-
-
-def hit_json(score: float, e: CatalogEntry) -> dict:
-    s = e.function_spec
-    return {
-        "id": e.id, "name": s.name, "score": round(score, 4), "description": s.description,
-        "inputs": [i.name for i in s.inputs], "outputs": [o.name for o in s.outputs],
-        "usage_count": e.usage_count, "provenance": e.provenance,
-        # The line format the MCA prompt expects (agents/fca.py).
-        "line": f"[{e.id}] {s.name}: {s.description} | inputs={[i.name for i in s.inputs]} "
-                f"| outputs={[o.name for o in s.outputs]}",
-    }
-
-
-def entry_summary(e) -> dict:
-    if isinstance(e, WorkflowEntry):
-        w = e.workflow_spec
-        return {"id": e.id, "kind": "workflow", "name": w.name, "description": w.description,
-                "nodes": [n.name for n in w.nodes], "usage_count": e.usage_count}
-    s = e.function_spec
-    return {"id": e.id, "kind": "function", "name": s.name, "description": s.description,
-            "rank": s.rank, "dependencies": s.dependencies, "secrets": s.secrets,
-            "usage_count": e.usage_count, "provenance": e.provenance}
 
 
 # ── save (from orchestrator.py _do_save) ─────────────────────────────────────
@@ -343,59 +296,6 @@ def save_workflow(cat: Catalog, spec: WorkflowSpec, dry_run: bool = False, workf
 
 # ── import / export ──────────────────────────────────────────────────────────
 
-def _candidate_files(path: Path) -> list[Path]:
-    if path.is_file():
-        return [path]
-    if not path.is_dir():
-        raise InputError(f"{path} does not exist")
-    files = []
-    for d in (path, path / "functions", path / "workflows", path / "data"):
-        if d.is_dir():
-            files.extend(sorted(d.glob("*.json")))
-    return files
-
-
-def import_entries(cat: Catalog, paths: list[str], dedupe_code: bool, overwrite: bool) -> dict:
-    imported, skipped = [], []
-    codes = {e.function_spec.code.strip() for e in cat.functions.values() if e.function_spec.code}
-    for raw in paths:
-        for f in _candidate_files(Path(raw).expanduser()):
-            e = _load_entry_file(f)
-            if e is None:
-                skipped.append({"file": str(f), "reason": "not a catalog entry"})
-                continue
-            store = cat.workflows if isinstance(e, WorkflowEntry) else cat.functions
-            if e.id in store and not overwrite:
-                skipped.append({"file": str(f), "id": e.id, "reason": "id exists"})
-                continue
-            if isinstance(e, CatalogEntry):
-                code = (e.function_spec.code or "").strip()
-                if dedupe_code and code and code in codes:
-                    skipped.append({"file": str(f), "id": e.id, "reason": "identical code"})
-                    continue
-                codes.add(code)
-                cat.save_function(e)
-            else:
-                cat.save_workflow(e)
-            imported.append(entry_summary(e))
-    return {"ok": True, "imported": imported, "skipped": skipped}
-
-
-def export_entries(cat: Catalog, out: Path, ids: Optional[list[str]]) -> dict:
-    target = Catalog(out)
-    exported = []
-    for e in list(cat.functions.values()) + list(cat.workflows.values()):
-        if ids and e.id not in ids:
-            continue
-        if isinstance(e, CatalogEntry):
-            target.save_function(e)
-        else:
-            target.save_workflow(e)
-        exported.append(e.id)
-    missing = sorted(set(ids or []) - set(exported))
-    return {"ok": not missing, "out": str(out.resolve()), "exported": exported, "missing_ids": missing}
-
-
 def deployed_run_problem(state: dict) -> Optional[str]:
     """A deployed run is saved only after its monitor result is success, or success with an
     unconfirmed match that the user accepted at Gate 5. A Pegasus run needs success."""
@@ -433,19 +333,6 @@ def main(argv=None) -> int:
 
     p = argparse.ArgumentParser(prog="catalog.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("where", parents=[common])
-    sub.add_parser("init", parents=[common])
-    sp = sub.add_parser("list", parents=[common])
-    sp.add_argument("--workflows", action="store_true")
-    sp = sub.add_parser("search", parents=[common])
-    sp.add_argument("--query", required=True)
-    sp.add_argument("--k", type=int, default=5)
-    sp = sub.add_parser("search-nodes", parents=[common])
-    sp.add_argument("--k", type=int, default=5)
-    for name in ("get", "increment-usage"):
-        sp = sub.add_parser(name, parents=[common])
-        sp.add_argument("--id", required=True)
-        sp.add_argument("--workflow", action="store_true")
     sp = sub.add_parser("save-functions", parents=[common])
     sp.add_argument("--spec")
     sp.add_argument("--only-verified", action="store_true")
@@ -454,13 +341,6 @@ def main(argv=None) -> int:
     sp.add_argument("--spec")
     sp.add_argument("--dry-run", action="store_true")
     sp.add_argument("--workflow-id", help="the version Gate 4 published (<name>-v<N>); default: the session's")
-    sp = sub.add_parser("import", parents=[common])
-    sp.add_argument("paths", nargs="+")
-    sp.add_argument("--dedupe-code", action="store_true")
-    sp.add_argument("--overwrite", action="store_true")
-    sp = sub.add_parser("export", parents=[common])
-    sp.add_argument("--out", required=True)
-    sp.add_argument("--ids", nargs="*")
     args = p.parse_args(argv)
     import runstate  # --session: an id, <workflow-id>/<run-id> or a folder
     if runstate.resolve_args(args, "session"):
@@ -481,39 +361,6 @@ def main(argv=None) -> int:
 def run_command(args, root: Path) -> dict:
     cat = Catalog(root)
     cmd = args.cmd
-    if cmd == "where":
-        return {"ok": True, "exists": root.is_dir(),
-                "functions": len(cat.functions), "workflows": len(cat.workflows)}
-    if cmd == "init":
-        cat.init()
-        return {"ok": True}
-    if cmd == "list":
-        entries = cat.workflows.values() if args.workflows else cat.functions.values()
-        return {"ok": True, "entries": [entry_summary(e) for e in entries]}
-    if cmd == "search":
-        return {"ok": True, "hits": [hit_json(s, e) for s, e in cat.search(args.query, args.k)]}
-    if cmd == "search-nodes":
-        if not args.session:
-            raise InputError("search-nodes needs --run DIR")
-        state = _run_state(args.session)
-        data = state.get("spec") or (state.get("skeleton_draft") or {}).get("spec")
-        if not data:
-            raise InputError("run has no spec or skeleton yet")
-        spec = WorkflowSpec.model_validate(data)
-        return {"ok": True, "nodes": {
-            n.name: {"query": node_query(n),
-                     "hits": [hit_json(s, e) for s, e in cat.search(node_query(n), args.k)]}
-            for n in spec.nodes}}
-    if cmd in ("get", "increment-usage"):
-        store = cat.workflows if args.workflow else cat.functions
-        e = store.get(args.id)
-        if e is None:
-            return {"ok": False, "error": f"no {'workflow' if args.workflow else 'function'} entry {args.id}"}
-        if cmd == "get":
-            return {"ok": True, "entry": json.loads(e.model_dump_json())}
-        e.usage_count += 1
-        (cat.save_workflow if args.workflow else cat.save_function)(e)
-        return {"ok": True, "id": e.id, "usage_count": e.usage_count}
     if cmd in ("save-functions", "save-workflow") and args.session and _run_state(args.session).get("kind") == "execution":
         raise InputError("this is a run (an execution): it deployed a version that the session which approved it published "
                          "(and saved); nothing is saved from it")
@@ -531,10 +378,6 @@ def run_command(args, root: Path) -> dict:
         state = state or {}
         return save_workflow(cat, spec, args.dry_run, args.workflow_id or state.get("workflow_id"),
                              state.get("workflow_content_hash"), state.get("version_dir"))
-    if cmd == "import":
-        return import_entries(cat, args.paths, args.dedupe_code, args.overwrite)
-    if cmd == "export":
-        return export_entries(cat, Path(args.out).expanduser(), args.ids)
     raise InputError(f"unknown command {cmd}")
 
 

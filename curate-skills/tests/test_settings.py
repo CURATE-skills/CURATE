@@ -48,11 +48,12 @@ def test_catalog_dir_unfilled_falls_back(monkeypatch, tmp_path, raw):
     assert not any(tmp_path.iterdir())  # no folder named after the setting
 
 
-def test_catalog_dir_set_value_reaches_catalog_py(tmp_path, capsys):
+def test_catalog_dir_set_value_reaches_the_catalog_commands(tmp_path, capsys):
+    import catalog_cmd
     cat = tmp_path / "my catalog"
-    code, out = call(catalog, ["where", "--config-catalog-dir", str(cat)], capsys)
+    code, out = call(catalog_cmd, ["where", "--config-catalog-dir", str(cat)], capsys)
     assert code == 0 and out["catalog_dir"] == str(cat.resolve()) and out["catalog_dir_source"] == "plugin setting"
-    code, out = call(catalog, ["where", "--config-catalog-dir", "user_config.catalog_dir"], capsys)
+    code, out = call(catalog_cmd, ["where", "--config-catalog-dir", "user_config.catalog_dir"], capsys)
     assert out["catalog_dir"] == str(catalog.DEFAULT_CATALOG_DIR) and out["catalog_dir_source"] == settings.NOT_FILLED
 
 

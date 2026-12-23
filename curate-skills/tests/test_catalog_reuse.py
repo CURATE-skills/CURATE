@@ -56,8 +56,9 @@ def test_a_folder_with_only_old_files_has_no_reusable_functions(make_run, capsys
     run = skeleton_run(make_run, FunctionSpec(name="map", description="count words in parallel"))
     out = context(run, capsys)
     assert out["nodes"][0]["catalog_matches"] == [] and out["catalog_warnings"] == []
-    assert out["catalog_note"] == (f"No reusable functions in {tmp_path / 'catalog'} (5 functions of the older layout "
-                                   "are there; they are not used).")
+    assert out["catalog_note"] == (f"{tmp_path / 'catalog'} has only entries of the older catalog layout (5 functions "
+                                   "and 1 workflow). This version of CURATE does not read them: reuse finds nothing "
+                                   "here, and they are not listed. They are left as they are.")
     # a decision naming an old entry: the step is new, with a note; the old files are not touched
     old_id = next(iter(catalog.Catalog(tmp_path / "catalog").functions))
     out = apply(run, capsys, [{"node": "map", "decision": "reuse", "catalog_id": old_id}])
