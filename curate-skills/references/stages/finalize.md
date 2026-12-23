@@ -18,11 +18,20 @@ is written; with other content (another project published the same ID before Gat
 save is refused and says which project it came from, as it is when another project holds the number.
 
 A step reused from the catalog and still unchanged (its code and interface have the hashes of the
-version it came from) is **linked**: nothing is written, not even its description or keywords. A step
-that is saved, or found again as an existing version, has its description written to the catalog
-(unless the catalog's was edited by hand). The two differ on purpose: the description a reused or
-adapted step has in the session may be an adaptation note, and a note is not a catalog description.
-Which description a save may write is settled at Gate 5 later (step 13, commit 8).
+version it came from) is **linked**: nothing is written, not even its description or keywords, unless
+the user edits them at Gate 5. Any other step that is saved, or found again as an existing version, has
+a description written to the catalog, chosen in this order:
+1. the user's edit in this session (Gate 5, "Other");
+2. a description edited by hand in the catalog earlier: kept;
+3. for a step adapted or changed from an existing function (adapted from a catalog function, from an
+   entry of the older layout, or from this session's earlier code; or reused and changed): what Claude
+   wrote at step 1, else the catalog's current description, else its origin's; only if there is none,
+   the session's, which the preview says may still contain the change it was asked for;
+4. for any other step: its description in the session.
+
+The session's description of an adapted step is never used while there is another: it may be the
+adaptation note, and a note is not a catalog description. The note is kept with the new version instead
+(`meta.json` `change_note`), and the preview shows it as "what changed".
 
 Run scripts in the plain form `uv run --quiet <plugin>/scripts/<script>.py …`: no variable assignments, no `&&` chains, no subshells.
 
@@ -52,17 +61,24 @@ counts. (A run from before step images has a single "Image:" line: copy that one
    - not words that only describe its input data (for a step that adds up word counts: `sum`,
      `totals`, `combine`, but not `word`, `counts`);
    - no names, places, dates, station IDs or numbers of this one workflow.
-   Write them to `<session>/work/catalog-save.json` as `{"keywords": {"<step>": ["…"]}}` and run
-   `catalog_save.py set --session <session> --json <that file>`. If it refuses them, correct them and
-   run it again. Do not ask the user about them now: the preview shows them.
+   For each step in its `needs_description` (adapted or changed from an existing function), write what
+   the function does **now**, in 1 to 3 sentences, from its code (`<session>/functions/<step>/`), the
+   description of what it came from (`description`) and what it was asked to change (`note`; it is kept
+   separately). Describe what the function does now, as if it had been written this way from the start.
+   Never word it as a request or a change (no "put", "change", "now", "instead of"). Include a changed
+   detail only if it helps someone decide whether to reuse the function.
+   Write both to `<session>/work/catalog-save.json` as `{"keywords": {"<step>": ["…"]}, "descriptions":
+   {"<step>": "…"}}` and run `catalog_save.py set --session <session> --json <that file>`. If it refuses
+   them, correct them and run it again. Do not ask the user about them now: the preview shows them.
 
    Then `spec.py show --session <session> --gate 5`. Print its `markdown` verbatim as a
    message — the session summary (for a deployed session, its run's monitor result, and the note that output
-   correctness is not judged) and **what would be saved**: the catalog folder, each function that
-   would be stored (with its keywords) or skipped and why, and whether the workflow entry is new or
-   updates one with the same name. For the new layout it also lists every step's new version (with
-   what changed, for one reused from the catalog), the steps linked unchanged, every change to a
-   description or keywords, and `Plan <id>`. Then print its `review_line` (`Full review: <path>`) on its own
+   correctness is not judged) and **what would be saved**: the catalog folder, `Plan <id>`, how many
+   functions are new, new versions, already there, linked, skipped; each function that writes something
+   (with what changed, its keywords and description, and where that description comes from); the steps
+   linked unchanged and the skipped ones on one line each; edits that no longer apply; the workflow; one
+   line about the older layout. Descriptions are shortened there; the review file has them in full. Then
+   print its `review_line` (`Full review: <path>`) on its own
    line. **Print the content first, then ask; never ask before printing it.** (If the preview says
    it could not run, use `catalog.py save-functions --session <session> --only-verified --dry-run` and
    `catalog.py save-workflow --session <session> --dry-run` and tell the user the same things.)
@@ -79,23 +95,28 @@ counts. (A run from before step images has a single "Image:" line: copy that one
    and print step 1's content again. Never choose an answer yourself. If the user wants to save
    nothing, skip this step.
 4. **Gate 5 — ask** with AskUserQuestion whenever it is available (also if the user first asked
-   something else): the returned `question`, `header` and `options` (**Save functions**, **Save
-   workflow**, **Save both**, **Don't save**), no previews. Chat only without the tool. Never save without an
-   explicit answer. Tell the user that keywords can be changed in "Other" (e.g. "keywords for map:
-   count, tally"): write the full new list to the file's `user_keywords`, run `catalog_save.py set`,
-   print step 1's content again and ask again.
-5. **Save** what was chosen: `catalog.py save-functions --session <session> --only-verified` and/or
-   `catalog.py save-workflow --session <session>`. Only verified functions
-   are saved: stub test `passed`, or `reused`. The workflow is saved as exactly the version Gate 4
-   published (`workflow_id`), with its version folder, so the catalog and the project always agree;
-   the catalog never numbers a workflow itself. A version already in the catalog is not stored
-   twice (`already_in_catalog`).
-   Then also `catalog_save.py save --session <session> --plan <id>`, with the plan ID that was printed:
-   for **Save functions** as it is, for **Save workflow** and **Save both** with `--workflow` (it saves
-   the functions first, then the workflow). If it says that something changed, print step 1's content
-   again and ask again. For any other problem tell the user what its `saved`, `failed`, `not_tried` and
-   `workflow` (`reason`) say; once the cause is gone the same steps can be run again (what was saved is
-   kept).
+   something else): the returned `question`, `header` and `options`, no previews. The options are
+   what can be saved now: **Save functions only** (if at least one function can be saved), **Save
+   functions and workflow** (if the workflow can be saved), **Don't save**, and **Stop here** only when
+   nothing can be saved. Chat only without the tool. Never save without an explicit answer.
+   **"Other" never saves anything by itself.** Write the user's text verbatim to
+   `<session>/work/gate5-other.txt` and run `catalog_save.py edit --session <session> --file <that file>`
+   (never pass the text as an argument). It makes the edits the text names, one per line:
+   `description for <step>: <text>`, `keywords for <step>: word, word`, `description for the
+   workflow: <text>`; the user's edit always wins and is kept on later saves. If it says `not_an_edit`,
+   nothing was changed: answer what the user asked or wanted. If it refuses an edit, tell the user why.
+   In every case print step 1's content again and ask again.
+5. **Save** what was chosen. First `catalog_save.py save --session <session> --plan <id>`, with the plan
+   ID that was printed: for **Save functions only** as it is, for **Save functions and workflow** with
+   `--workflow` (it saves the functions first, then the workflow). If it says that something changed,
+   print step 1's content again and ask again. For any other problem tell the user what its `saved`,
+   `failed`, `not_tried` and `workflow` (`reason`) say; once the cause is gone the same steps can be run
+   again (what was saved is kept).
+   Then the older layout: `catalog.py save-functions --session <session> --only-verified`, and for
+   **Save functions and workflow** also `catalog.py save-workflow --session <session>`. Only verified
+   functions are saved: stub test `passed`, or `reused`. The workflow is saved as exactly the version
+   Gate 4 published (`workflow_id`); a version already there is not stored twice (`already_in_catalog`).
+   What the older layout refuses never undoes or stops the save above: report it in one line.
 6. **Report** the ids stored and anything skipped, from both layouts (the new one's functions as
    `<name>@v<N>`, its workflow as the workflow ID, saved or already there), then
    `spec.py set-stage --session <session> --stage done`. For a Pegasus run, include the images block

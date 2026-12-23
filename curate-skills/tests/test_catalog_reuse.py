@@ -270,7 +270,7 @@ def adapted(name="split", **kw) -> FunctionSpec:
 
 
 def plan_lines(run, capsys) -> list[str]:
-    return ok(V, ["plan", "--session", str(run)], capsys)["lines"]
+    return ok(V, ["plan", "--session", str(run)], capsys)["lines"][1:]  # without the counts
 
 
 def save(run, capsys) -> dict:
@@ -278,7 +278,7 @@ def save(run, capsys) -> dict:
     return ok(V, ["save", "--session", str(run), "--plan", p["plan"]], capsys)
 
 
-LINKED = "- `split` — `split@v1`, reused unchanged: nothing to write"
+LINKED = "- linked, reused unchanged (nothing to write): `split@v1`"
 
 
 @pytest.mark.parametrize("node, stored", [
@@ -304,12 +304,13 @@ def test_linked_also_when_a_newer_version_exists(make_run, capsys, tmp_path):
 
 
 @pytest.mark.parametrize("node, stored, line", [
-    (reused(rank=3), None, "- `split` — new version `split@v2` (from split@v1, changed here: now ranked)"),
-    (reused(secrets=["API_KEY"]), None, "- `split` — new version `split@v2` (from split@v1, changed here: secrets + API_KEY)"),
+    (reused(rank=3), None, "- `split` → new version `split@v2` (from split@v1; changed: now ranked)"),
+    (reused(secrets=["API_KEY"]), None, "- `split` → new version `split@v2` (from split@v1; changed: secrets + API_KEY)"),
     (reused(dependencies=["pandas"]), None,
-     "- `split` — new version `split@v2` (from split@v1, changed here: packages + pandas)"),
-    (adapted(), None, "- `split` — new version `split@v2` (adapted from split@v1)"),
-    (adapted("cut"), None, "- `cut` — new function `cut@v1`"),
+     "- `split` → new version `split@v2` (from split@v1; changed: packages + pandas)"),
+    (adapted(), None, "- `split` → new version `split@v2` (adapted from split@v1; changed: code)"),
+    (adapted("cut"), None, "- `cut` → new `cut@v1` (adapted from split@v1; changed: code) · keywords: cut "
+                           "(made from its name and packages: none were proposed)"),
 ], ids=["ranked", "secret", "package", "adapted", "adapted-other-name"])
 def test_a_changed_reused_step_follows_the_save_rules(make_run, capsys, tmp_path, node, stored, line):
     run = finished(make_run, tmp_path, node, stored=stored)
@@ -320,13 +321,13 @@ def test_a_changed_reused_step_follows_the_save_rules(make_run, capsys, tmp_path
 
 def test_a_reused_step_that_failed_its_stub_test_is_skipped(make_run, capsys, tmp_path):
     run = finished(make_run, tmp_path, reused(), status="reused_failed")
-    assert plan_lines(run, capsys) == ["- `split` — skipped: not verified (stub test: reused_failed)"]
+    assert plan_lines(run, capsys) == ["- skipped: `split` (not verified (stub test: reused_failed))"]
 
 
 def test_a_version_deleted_since_is_saved_again(make_run, capsys, tmp_path):
     run = finished(make_run, tmp_path, reused())
     shutil.rmtree(tmp_path / "catalog/functions/split/v1")
-    assert plan_lines(run, capsys)[0] == "- `split` — new function `split@v1`"
+    assert plan_lines(run, capsys)[0].startswith("- `split` → new `split@v1` (from split@v1) · keywords:")
 
 
 def test_a_version_damaged_since_is_refused(make_run, capsys, tmp_path):
@@ -335,7 +336,7 @@ def test_a_version_damaged_since_is_refused(make_run, capsys, tmp_path):
     main.chmod(0o644)
     main.write_text("edited")
     (line,) = plan_lines(run, capsys)
-    assert line.startswith("- `split` — **cannot be saved:** the version it came from cannot be used: function "
+    assert line.startswith("- `split` → **cannot be saved:** the version it came from cannot be used: function "
                            "split@v1 was changed after it was saved")
 
 
@@ -349,7 +350,7 @@ def test_a_step_reused_from_an_old_entry_is_saved_by_the_usual_rules(make_run, c
     s = json.loads((run2 / "state.json").read_text())
     s["catalog_dir"] = str(tmp_path / "empty")
     (run2 / "state.json").write_text(json.dumps(s))
-    assert plan_lines(run2, capsys)[0] == "- `fresh` — new function `fresh@v1`"
+    assert plan_lines(run2, capsys)[0].startswith(f"- `fresh` → new `fresh@v1` (from {UUID} (older layout))")
 
 
 # ── packages: a reused step keeps those stored with it ───────────────────────
@@ -385,18 +386,18 @@ def test_resolve_cannot_change_the_packages_stored_with_a_reused_function(make_r
     run = through_resolve(make_run, capsys, tmp_path, ["numpy"], ["pandas"])
     node = next(n for n in state(run)["spec"]["nodes"] if n["name"] == "split_text")
     assert node["dependencies"] == ["numpy"]
-    assert plan_lines(run, capsys)[0] == "- `split_text` — `split_text@v1`, reused unchanged: nothing to write"
+    assert plan_lines(run, capsys)[0] == "- linked, reused unchanged (nothing to write): `split_text@v1`"
 
 
 def test_packages_resolve_adds_to_a_function_stored_without_any_are_a_new_version(make_run, capsys, tmp_path):
     """Q1 (b): the workflow needs them and the stored version does not declare them."""
     run = through_resolve(make_run, capsys, tmp_path, [], ["pandas"])
     assert plan_lines(run, capsys)[0] == \
-        "- `split_text` — new version `split_text@v2` (from split_text@v1, changed here: packages + pandas)"
+        "- `split_text` → new version `split_text@v2` (from split_text@v1; changed: packages + pandas)"
     preview = "\n".join(S.save_preview(state(run)))  # Gate 5's "What would be saved"
-    assert "- `split_text` — new version `split_text@v2` (from split_text@v1, changed here: packages + pandas)" in preview
+    assert "- `split_text` → new version `split_text@v2` (from split_text@v1; changed: packages + pandas)" in preview
 
 
 def test_nothing_added_at_resolve_keeps_it_linked(make_run, capsys, tmp_path):
     run = through_resolve(make_run, capsys, tmp_path, [], [])
-    assert plan_lines(run, capsys)[0] == "- `split_text` — `split_text@v1`, reused unchanged: nothing to write"
+    assert plan_lines(run, capsys)[0] == "- linked, reused unchanged (nothing to write): `split_text@v1`"

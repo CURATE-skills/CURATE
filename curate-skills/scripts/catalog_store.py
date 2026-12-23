@@ -7,7 +7,8 @@
   <catalog>/functions/<name>/v<N>/main.py   the code, byte for byte
                                  spec.json  inputs, outputs, params, secrets, what it does
                                  meta.json  packages, spec and code hash, created, from which workflow,
-                                            derived_from (name@v<N>, if it came from another catalog version)
+                                            derived_from (name@v<N>, if it came from another catalog version),
+                                            change_note (what an adapted step was asked to change, if it had a note)
   <catalog>/workflows/<name>/workflow.json  labels: name, description, created, latest (editable)
   <catalog>/workflows/<name>/v<N>/workflow.yml, inputs.yml   the published version's files, byte for byte
                                  approved.json  what Gate 4 approved, without the functions' code, and
@@ -26,6 +27,11 @@ a save with the code and interface of any existing version returns that one.
 A version is checked against its two hashes whenever it is read, so one edited by hand is refused
 (DamagedVersion), never used. It harms nothing else: read_all() leaves it out with a warning, and new
 code is still saved as the next version. Descriptions and example file names are not hashed or checked.
+
+A description someone wrote is kept: function.json keeps "description_written", the text CURATE last
+wrote, whenever its description is something else (a user's edit at Gate 5, saved as user_description),
+so a later save sees the edit and does not replace it. One edited in the file by hand, without that field,
+is recognised the same way: it is not the description of the version it was written for.
 
 Files of the older layout in the same folder (functions/<uuid>.json, workflows/*.json, versions/,
 reservations.json, .backup-*) are neither read nor changed; old_entries() counts them.
@@ -186,6 +192,17 @@ def _spec_differs(name: str, spec: dict, meta: dict, version: int) -> bool:
                 or shown != {k: [f["gets"] for f in seen[k]] for k in shown})
     except (KeyError, TypeError, ValueError, AttributeError):  # fields removed, or of another kind
         return True
+
+
+def _users(labels: dict, curate: str, user: str | None) -> dict:
+    """function.json with the user's description, and "description_written" the text CURATE wrote."""
+    if user is None:
+        return labels
+    out = {k: v for k, v in labels.items() if k != "description_written"}
+    out["description"] = user
+    if user != curate:
+        out["description_written"] = curate
+    return out
 
 
 class Store:
@@ -410,13 +427,15 @@ class Store:
         return f"{self.versions_in(folder)} {hashlib.sha256(text).hexdigest()}"
 
     def save_function(self, function, workflow: str = "", keywords: list[str] | None = None,
-                      relabel: bool = False, expect: str | None = None, derived_from: str | None = None) -> dict:
+                      relabel: bool = False, expect: str | None = None, derived_from: str | None = None,
+                      user_description: str | None = None, change_note: str | None = None) -> dict:
         """Save a FunctionSpec (or its dict) with its code: {"name", "version", "created"}. The same code
         and interface as an existing version: that version, and nothing is created. Otherwise the next
         version. `workflow`: where it came from. `keywords`: used by the function's first save only.
         `relabel`: also give an existing function these keywords (None: as they are) and this description
         (next_labels). `expect`: what seen() gave; ChangedMeanwhile if that is no longer so.
-        `derived_from`: the catalog version it came from (name@v<N>), kept in a new version's meta.json.
+        `derived_from`: the catalog version it came from (name@v<N>), kept in a new version's meta.json, and
+        `change_note` what it was asked to change. `user_description`: what the user wrote (next_labels).
         A damaged version is refused only when it is the one to reuse."""
         if not isinstance(function, dict):
             function = function.model_dump()
@@ -441,29 +460,33 @@ class Store:
                     "meta.json": _json_bytes({
                         "packages": function_hash.interface(function)["packages"], "spec_hash": spec_hash,
                         "code_hash": code_hash, "created": _now(), "workflow": workflow,
-                        **({"derived_from": derived_from} if derived_from else {})})})
+                        **({"derived_from": derived_from} if derived_from else {}),
+                        **({"change_note": change_note} if change_note else {})})})
             before, after = self.next_labels(name, version, function.get("description") if relabel else None,
-                                             keywords, relabel)
+                                             keywords, relabel, user_description)
             if after != before:
                 self._replace(folder / "function.json", after)
         return {"name": name, "version": version, "created": not same}
 
     def next_labels(self, name: str, version: int, description: str | None = None, keywords: list[str] | None = None,
-                    relabel: bool = False) -> tuple[dict | None, dict]:
+                    relabel: bool = False, user_description: str | None = None) -> tuple[dict | None, dict]:
         """function.json as it is (None: there is none) and as a save that gave `version` leaves it; writes
         nothing. `version` may be the next one, not there yet: then `description` is what it will say.
 
         "latest" follows the folders, also when an earlier save was killed before it got here. The
         description follows the latest version, or with `relabel` the saved function, unless it was edited by
         hand: it is not what was last written. That is the description of the version it was written for, or
-        "description_written" if a save changed it without a new version. Keywords change only with `relabel`."""
+        "description_written" if a save changed it without a new version. Keywords change only with `relabel`.
+        `user_description` (the user's edit) is written whatever was there; "description_written" then keeps
+        the text CURATE would have written, so later saves keep the edit."""
         folder = self.function_dir(name)
         have = self.versions_in(folder)
         latest, path = max([version, *have]), folder / "function.json"
         saved = self._described(name, latest) if latest in have else description
         if not path.exists():
-            return None, {"name": name, "description": (description if version == latest else None) or saved or "",
-                          "keywords": list(keywords or []), "latest": latest}
+            after = {"name": name, "description": (description if version == latest else None) or saved or "",
+                     "keywords": list(keywords or []), "latest": latest}
+            return None, _users(after, after["description"], user_description)
         before = _read_json(path)
         after = {**before, "latest": latest}
         was = before.get("latest")
@@ -479,7 +502,24 @@ class Store:
             after.pop("description_written", None)
         if relabel and keywords is not None:
             after["keywords"] = list(keywords)
+        if user_description is not None:
+            hand = wrote is None or before.get("description") != wrote  # edited before: kept above, not CURATE's
+            curate = (new or wrote or saved or "") if hand else after["description"]
+            after = _users(after, curate, user_description)
         return before, after
+
+    def relabel(self, name: str, version: int, keywords: list[str] | None = None, user_description: str | None = None,
+                expect: str | None = None) -> bool:
+        """Give a function the user's keywords and/or description, without a version (a linked step the user
+        edited at Gate 5). True if function.json changed."""
+        with self.lock():
+            if expect is not None and self.seen(name) != expect:
+                raise ChangedMeanwhile(f"function {name} was changed in the catalog meanwhile")
+            self.get_function(name, version)  # refused if damaged
+            before, after = self.next_labels(name, version, None, keywords, keywords is not None, user_description)
+            if after != before:
+                self._replace(self.function_dir(name) / "function.json", after)
+        return after != before
 
     @staticmethod
     def _hashes(version_dir: Path) -> tuple:
@@ -549,12 +589,13 @@ class Store:
                 raise LinkProblem(f"step {u.get('step')}: function {label} in the catalog is not the one this "
                                   "workflow uses (its code or interface hash differs)")
 
-    def save_workflow(self, name: str, version: int, files: dict[str, bytes], expect: str | None = None) -> dict:
+    def save_workflow(self, name: str, version: int, files: dict[str, bytes], expect: str | None = None,
+                      description: str | None = None) -> dict:
         """Save a workflow version: `files` are WORKFLOW_FILES (inputs.yml optional). Its uses.json steps are
         checked first (check_uses). The same version already there with the same workflow.yml, inputs.yml and
         code: that one, nothing is written ("created": False, "stored_from" of the one there). Another one:
         VersionExists, naming where it came from. `expect`: what seen_workflow() gave; ChangedMeanwhile if
-        that is no longer so. workflow.json follows (workflow_labels)."""
+        that is no longer so. workflow.json follows (workflow_labels); `description`: the user's, for it."""
         uses = json.loads(files["uses.json"])
         with self.lock():
             folder = self.workflow_dir(name)
@@ -580,7 +621,7 @@ class Store:
                                         "with other content; a version is never overwritten")
             if held is not None:  # used: the version is here now
                 self._unreserve(name, version)
-            before, after = self.next_workflow_labels(name, there)
+            before, after = self.next_workflow_labels(name, there, description)
             if after != before:
                 self._replace(folder / "workflow.json", after)
         return {"name": name, "version": version, "created": created,
@@ -691,19 +732,22 @@ class Store:
         labels = folder / "workflow.json"
         return f"{self.versions_in(folder)} {hashlib.sha256(labels.read_bytes() if labels.exists() else b'').hexdigest()}"
 
-    def next_workflow_labels(self, name: str, have: list[int]) -> tuple[dict | None, dict]:
+    def next_workflow_labels(self, name: str, have: list[int], description: str | None = None) -> tuple[dict | None, dict]:
         """workflow.json as it is (None: none) and as it should be with the versions `have`: "latest" follows
         the folders, and the description the latest version's unless it was edited by hand (it is not the
-        description of the version that was latest when it was written). "created" stays."""
+        description of the version that was latest when it was written). "created" stays. `description`: the
+        user's, written whatever was there (it is not a version's, so later saves keep it)."""
         path, latest = self.workflow_dir(name) / "workflow.json", max(have)
         described = self._workflow_described(name, latest) or ""
         if not path.exists():
-            return None, {"name": name, "description": described, "created": _now(), "latest": latest}
+            return None, {"name": name, "description": description or described, "created": _now(), "latest": latest}
         before = _read_json(path)
         after = {**before, "latest": latest}
         was = before.get("latest")
         if was != latest and was in have and before.get("description") == self._workflow_described(name, was):
             after["description"] = described or before.get("description", "")
+        if description:
+            after["description"] = description
         return before, after
 
     def _workflow_described(self, name: str, version: int) -> str | None:

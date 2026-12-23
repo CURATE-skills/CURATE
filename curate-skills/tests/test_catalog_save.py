@@ -79,7 +79,8 @@ def test_a_new_function(session, capsys):
     run = session(fn(dependencies=["pandas"]))
     assert plan(run, capsys)["needs_keywords"] == ["split"]
     out = put(run, capsys, keywords={"split": KW})
-    assert out["lines"] == ["- `split` — new function `split@v1`", "  - keywords: split, text, chunks, batches"]
+    assert out["lines"] == ["Functions: 1 — 1 new", "- `split` → new `split@v1` · keywords: split, text, chunks, batches",
+                            '  - description: "The split step." (from this session)']
     assert not store(run).root.exists()  # plan and set write nothing to the catalog
     assert save(run, capsys)["saved"] == [
         {"step": "split", "name": "split", "version": 1, "created": True, "labels_changed": False}]
@@ -96,7 +97,8 @@ def test_an_identical_save_changes_nothing(session, capsys):
     before = tree(store(run).root)
     for again in (run, session(fn(), workflow_id="word-count-v2"), session(fn(), workflow_id="genome-v1")):
         p = plan(again, capsys)  # the same code and interface: the same function, whatever workflow it is from
-        assert p["lines"] == ["- `split` — already there as `split@v1`: no change"] and p["needs_keywords"] == []
+        assert p["lines"] == ["Functions: 1 — 1 already there", "- `split` → already there as `split@v1` (no change)"]
+        assert p["needs_keywords"] == []
         assert save(again, capsys)["saved"][0]["created"] is False
         assert tree(store(run).root) == before
 
@@ -109,7 +111,7 @@ def test_changed_code_or_interface_is_the_next_version(session, capsys, change):
     save(run, capsys)
     v1 = tree(store(run).root / "functions/split/v1")
     new = session(fn(**change), workflow_id="word-count-v2")
-    assert plan(new, capsys)["lines"] == ["- `split` — new version `split@v2` (from the same workflow, word-count)"]
+    assert plan(new, capsys)["lines"][1:] == ["- `split` → new version `split@v2` (from the same workflow, word-count)"]
     assert save(new, capsys)["saved"] == [
         {"step": "split", "name": "split", "version": 2, "created": True, "labels_changed": False}]
     assert tree(store(run).root / "functions/split/v1") == v1 and labels(run)["latest"] == 2
@@ -121,8 +123,8 @@ def test_an_older_identical_version_is_reused(session, capsys):
     save(session(fn(code=CODE + "# 2\n", description="Second.")), capsys)
     before = tree(store(first).root)
     back = session(fn(description="Words of its own."))
-    assert plan(back, capsys)["lines"] == ["- `split` — already there as `split@v1`: no change",
-                                           "  - its description in the catalog is kept"]
+    assert plan(back, capsys)["lines"][1:] == ["- `split` → already there as `split@v1` (no change)",
+                                               '  - description: the catalog\'s is kept: it is the latest version\'s ("Second.")']
     save(back, capsys)
     assert tree(store(first).root) == before and state(back)["catalog_functions"]["split"]["version"] == 1
 
@@ -135,18 +137,18 @@ def test_only_labels_changed(session, capsys):
     v1 = tree(store(run).root / "functions/split/v1")
     new = session(fn(description="Cut a text\ninto parts."))
     out = put(new, capsys, user_keywords={"split": ["cut", "parts"]})
-    assert out["lines"] == ["- `split` — already there as `split@v1`: no new version, labels change",
-                            '  - description: "The split step." → "Cut a text into parts."',
-                            "  - keywords: split, text, chunks, batches → cut, parts"]
+    assert out["lines"][1:] == ["- `split` → already there as `split@v1` (its labels change)",
+                                '  - description: "The split step." → "Cut a text into parts." (from this session)',
+                                "  - keywords: split, text, chunks, batches → cut, parts (edited by you)"]
     assert labels(run)["description"] == "The split step."
     assert save(new, capsys)["saved"] == [
         {"step": "split", "name": "split", "version": 1, "created": False, "labels_changed": True}]
     assert (labels(run)["description"], labels(run)["keywords"]) == ("Cut a text\ninto parts.", ["cut", "parts"])
     assert tree(store(run).root / "functions/split/v1") == v1
-    assert plan(new, capsys)["lines"] == ["- `split` — already there as `split@v1`: no change"]
+    assert plan(new, capsys)["lines"][1:] == ["- `split` → already there as `split@v1` (no change)"]
     # a description a save wrote is not taken for one edited by hand
     third = session(fn(description="Third.", code=CODE + "# 3\n"))
-    assert '  - description: "Cut a text into parts." → "Third."' in plan(third, capsys)["lines"]
+    assert '  - description: "Cut a text into parts." → "Third." (from this session)' in plan(third, capsys)["lines"]
     save(third, capsys)
     assert labels(run) == {"name": "split", "description": "Third.", "keywords": ["cut", "parts"], "latest": 2}
 
@@ -159,13 +161,13 @@ def test_labels_edited_by_hand_are_kept(session, capsys):
     before = tree(store(run).root)
     same = session(fn(description="Not mine."))
     put(same, capsys, keywords={"split": KW})  # proposed, though there are some
-    assert plan(same, capsys)["lines"] == ["- `split` — already there as `split@v1`: no change",
-                                           "  - its description in the catalog is kept (edited by hand)"]
+    assert plan(same, capsys)["lines"][1:] == ["- `split` → already there as `split@v1` (no change)",
+                                               '  - description: the catalog\'s is kept, edited by hand ("Mine.")']
     save(same, capsys)
     assert tree(store(run).root) == before
     for i in (2, 3):  # also over new versions
         new = session(fn(description="Not mine.", code=CODE + f"# {i}\n"))
-        assert plan(new, capsys)["lines"][1:] == ["  - its description in the catalog is kept (edited by hand)"]
+        assert plan(new, capsys)["lines"][2:] == ['  - description: the catalog\'s is kept, edited by hand ("Mine.")']
         save(new, capsys)
         assert labels(run) == {"name": "split", "description": "Mine.", "keywords": ["mine"], "latest": i, "note": "x"}
 
@@ -181,7 +183,8 @@ def test_labels_edited_by_hand_are_kept(session, capsys):
 def test_what_is_skipped(session, capsys, node, status, reason):
     run = session(node, fn("other"), statuses={"split": status})
     p = plan(run, capsys)
-    assert p["lines"][0] == f"- `split` — skipped: {reason}" and p["needs_keywords"] == ["other"]
+    assert p["lines"][0] == "Functions: 2 — 1 new, 1 skipped" and p["lines"][-1] == f"- skipped: `split` ({reason})"
+    assert p["needs_keywords"] == ["other"]
     out = save(run, capsys)
     assert out["skipped"] == [{"step": "split", "reason": reason}] and store(run).function_names() == ["other"]
     assert list(state(run)["catalog_functions"]) == ["other"]
@@ -200,7 +203,7 @@ def other(**kw) -> FunctionSpec:
 
 @pytest.mark.parametrize("node, workflow_id, why", [
     (other(source="adapt", origin_kind="catalog", origin_name="split", catalog_id="split@v1"), "genome-v1",
-     "adapted from split@v1"),
+     "adapted from split@v1; changed: code"),
     (other(), "word-count-v7", "from the same workflow, word-count"),
     (fn(dependencies=["numpy"]), "genome-v1", "the same code with another interface"),
 ])
@@ -228,7 +231,7 @@ def test_another_function_with_the_name_is_a_question(session, capsys, node, wor
         '`split` is already in the catalog (v1, from word-count-v1: "The split step."). This one is from '
         f'{workflow_id or "this session"}: "Splits reads by barcode.". What should happen?')
     assert [o["label"] for o in q["options"]] == ["Save as `split@v2`", "Save under another name", "Don't save it"]
-    assert "**needs your answer:**" in p["lines"][0]
+    assert "**needs your answer:**" in p["lines"][1]
     out = save(run, capsys, code=1)
     assert "a question is open" in out["error"] and tree(store(first).root) == before  # also not the step without one
 
@@ -238,12 +241,13 @@ def test_the_three_answers(session, capsys):
     save(first, capsys)
     run = session(other(), workflow_id="genome-v1")
     put(run, capsys, answers={"split": "skip"})
-    assert plan(run, capsys)["lines"] == ["- `split` — skipped: you chose not to save it"]
+    assert plan(run, capsys)["lines"] == ["Functions: 1 — 1 skipped", "- skipped: `split` (you chose not to save it)"]
     put(run, capsys, answers={"split": "new_version"})
-    assert plan(run, capsys)["lines"][0] == "- `split` — new version `split@v2` (as you chose)"
+    assert plan(run, capsys)["lines"][1] == "- `split` → new version `split@v2` (as you chose)"
     put(run, capsys, answers={"split": {"name": "split_reads"}})
     p = plan(run, capsys)
-    assert p["lines"][0] == "- `split` — new function `split_reads@v1` (the step stays `split`)"
+    assert p["lines"][1] == "- `split` → new `split_reads@v1` (the step stays `split`) · keywords: split, reads " \
+        "(made from its name and packages: none were proposed)"
     save(run, capsys)
     assert store(run).function_names() == ["split", "split_reads"] and store(run).function_versions("split") == [1]
     assert labels(run, "split_reads")["name"] == "split_reads"
@@ -252,8 +256,8 @@ def test_the_three_answers(session, capsys):
                                                          "code_hash": H.code_hash(other().code),
                                                          "spec_hash": H.spec_hash(other())}}
     assert state(run)["spec"]["nodes"][0]["name"] == "split"
-    assert plan(run, capsys)["lines"][0] == \
-        "- `split` — already there as `split_reads@v1` (the step stays `split`): no change"
+    assert plan(run, capsys)["lines"][1] == \
+        "- `split` → already there as `split_reads@v1` (the step stays `split`) (no change)"
 
 
 def test_the_other_name_is_taken_too(session, capsys):
@@ -263,7 +267,7 @@ def test_the_other_name_is_taken_too(session, capsys):
     p = put(run, capsys, answers={"split": {"name": "cut"}})  # the earlier "new version" was about `split`
     assert p["questions"][0]["question"].startswith("`cut` is already in the catalog")
     p = put(run, capsys, answers={"split": "new_version"})
-    assert p["lines"][0] == "- `split` — new version `cut@v2` (the step stays `split`) (as you chose)"
+    assert p["lines"][1] == "- `split` → new version `cut@v2` (the step stays `split`) (as you chose)"
 
 
 def test_two_steps_with_one_name(session, capsys):
@@ -320,8 +324,8 @@ def test_cleaning():
 
 def test_the_fallback(session, capsys):
     run = session(fn("split_the_text", dependencies=["scikit-learn"]))
-    assert plan(run, capsys)["lines"][1] == \
-        "  - keywords: split, text, scikit, learn (made from its name and packages: none were proposed)"
+    assert plan(run, capsys)["lines"][1] == "- `split_the_text` → new `split_the_text@v1` · keywords: split, text, " \
+        "scikit, learn (made from its name and packages: none were proposed)"
     save(run, capsys)
     assert labels(run, "split_the_text")["keywords"] == ["split", "text", "scikit", "learn"]
 
@@ -330,7 +334,7 @@ def test_the_users_keywords_win(session, capsys):
     run = session(fn())
     put(run, capsys, keywords={"split": KW}, user_keywords={"split": ["Tally", "cut"]})
     out = put(run, capsys, keywords={"split": KW})
-    assert out["kept_the_users_keywords"] == ["split"] and out["lines"][1] == "  - keywords: tally, cut"
+    assert out["kept_the_users_keywords"] == ["split"] and out["lines"][1] == "- `split` → new `split@v1` · keywords: tally, cut"
     save(run, capsys)
     assert labels(run)["keywords"] == ["tally", "cut"]
 
@@ -478,7 +482,7 @@ def test_a_damaged_identical_version_is_refused_and_the_others_saved(session, ca
     save(session(fn()), capsys)
     damage(run, 1)
     p = plan(run, capsys)
-    assert "**cannot be saved:** function split@v1 was changed after it was saved" in p["lines"][0]
+    assert "**cannot be saved:** function split@v1 was changed after it was saved" in p["lines"][1]
     out = save(run, capsys, code=1)
     assert [x["step"] for x in out["failed"]] == ["split"] and [x["step"] for x in out["saved"]] == ["cut"]
 
@@ -501,7 +505,7 @@ def test_a_function_that_cannot_be_saved(session, capsys, what):
     if what == "labels":
         (store(run).root / "functions/split/function.json").write_text("{broken")
     p = plan(run, capsys)
-    assert step(p)["status"] == "refused" and ("function.json cannot be read" if what == "labels" else "numpy==1.26") in p["lines"][0]
+    assert step(p)["status"] == "refused" and ("function.json cannot be read" if what == "labels" else "numpy==1.26") in p["lines"][1]
     assert [x["step"] for x in save(run, capsys, code=1)["saved"]] == ["cut"]
 
 
@@ -513,7 +517,7 @@ def test_a_newer_catalog(session, capsys):
         code, out = call(V, [argv[0], "--session", str(run), *argv[1:]], capsys)
         assert code == 2 and "format 3" in out["error"]
     md = ok(S, ["show", "--session", str(run), "--gate", "5"], capsys)["markdown"]
-    assert "Functions in the new catalog layout: could not preview" in md and "would be stored (keywords" in md
+    assert "Functions in the catalog: could not preview" in md and "The older catalog layout is still written" in md
 
 
 def test_what_the_older_save_refuses_is_refused(session, capsys):
@@ -545,7 +549,7 @@ def test_the_instructions():
     for text in ("`catalog_save.py plan --session <session>`", "`catalog_save.py set --session <session> --json <that file>`",
                  "`catalog_save.py save --session <session> --plan <id>`", "4 to 10 keywords", "someone would search for this function by",
                  "different forms where people use both (`count`, `counts`)", "not words that only describe its input data",
-                 "Never choose an answer yourself", "`user_keywords`"):
+                 "Never choose an answer yourself", "`catalog_save.py edit --session <session> --file <that file>`"):
         assert text in fin, text
     assert fin.index("`needs_keywords`") < fin.index("`spec.py show --session <session> --gate 5`") < fin.index("catalog_save.py save")
 

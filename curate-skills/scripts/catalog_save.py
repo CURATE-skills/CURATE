@@ -10,18 +10,24 @@ older layout beside it, for the older catalog commands, until that layout is rem
 Usage (prints JSON {"ok": ...}; exit 0 ok, 1 needs attention, 2 bad input):
   catalog_save.py plan --session S             what a save would do; writes nothing
   catalog_save.py set  --session S --json F    keep keywords and the user's answers in the session, and plan again
+  catalog_save.py edit --session S [--file T]  the user's "Other" text at Gate 5 (T, or stdin): the edits it names,
+                                               one per line ("description for <step>: …", "keywords for <step>: a, b",
+                                               "description for the workflow: …"); not_an_edit if it is not one
   catalog_save.py save --session S --plan ID [--workflow]
                                                save, if the plan is still the one that was shown; with
                                                --workflow also the version Gate 4 published (after its functions)
 
 F: {"keywords": {step: [word, ...]},           proposed for the steps in the plan's "needs_keywords" (4-10 words)
     "user_keywords": {step: [word, ...]},      what the user changed them to: always used
+    "descriptions": {step: text},              by Claude, for the steps in "needs_description" (1-3 sentences)
+    "user_descriptions": {step: text},         the user's: always used, and kept by later saves
+    "workflow_description": text,              the user's, for the workflow's workflow.json
     "answers": {step: "new_version" | "skip" | {"name": other name}}}   to the plan's "questions"
 
 What happens to each step of the workflow:
   skipped      no code, not verified, not a plain function, or the user said so
   linked       it came from the catalog (state "catalog_sources") and its code and interface still have
-               that version's hashes: nothing is written, not even its labels
+               that version's hashes: nothing is written, not even its labels, unless the user edits them
   reuse        a version with this code and interface is there: no new version
   new version  it is the same function: from the catalog function with this name (reused and changed, or
                adapted: its catalog_id is name@v<N>), or from a workflow of the same name, or the same code
@@ -40,7 +46,16 @@ which must still be that version's. The version number is the one Gate 4 publish
 already, with the same files and code, nothing is written; with other content the save is refused.
 
 In the session's state.json:
-  catalog_answers    {step: {"code", "keywords", "by", "name", "new_version", "skip"}}, for that code only
+  catalog_answers    {step: {"code", "keywords", "by", "proposed_description", "user_description", "name",
+                     "new_version", "skip"}}, for that code only (the preview lists the user's that no longer apply)
+  catalog_workflow_answers  {"workflow_id", "description"}: the user's description of the workflow
+
+The description a save writes (plan item "description_from"): the user's edit; else one edited by hand in
+the catalog is kept; else, for a step adapted or changed from an existing function (its origin: a catalog
+version, an entry of the older layout, or this session's earlier code), what Claude wrote, the catalog's
+current one, its origin's, and only then its own (it may still be the change it was asked for); for any
+other step its own. An adapted step's adaptation note (state "adaptation_notes") is kept with the new
+version as meta.json "change_note".
   catalog_functions  {step: {"name", "version", "code_hash", "spec_hash"}}: what each step is in the catalog
   catalog_workflow   {"workflow_id", "name", "version"}: the workflow version saved (or found there)
 """
@@ -49,6 +64,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -107,10 +123,9 @@ def _why_same(store: Store, f: FunctionSpec, workflow_id: str | None) -> tuple[s
     last, mine = versions[-1] if versions else None, _workflow_name(workflow_id)
     origin = catalog_reuse.parse(f.catalog_id)  # name@v<N>; an id of the older layout does not count
     if origin and origin[1] and origin[0] == f.name:
-        if f.source == "adapt":
-            return f"adapted from {f.catalog_id}", last
-        changed = _changes(store, origin, f)  # reused as is, then changed in this workflow
-        return f"from {f.catalog_id}" + (f", changed here: {changed}" if changed else ""), last
+        changed = _changes(store, origin, f)  # adapted, or reused as is and then changed in this workflow
+        how = "adapted from" if f.source == "adapt" else "from"
+        return f"{how} {f.catalog_id}" + (f"; changed: {changed}" if changed else ""), last
     if mine and any(_workflow_name(v["meta"].get("workflow")) == mine for v in versions):
         return f"from the same workflow, {mine}", last
     if any(v["code"] == f.code for v in versions):
@@ -118,15 +133,25 @@ def _why_same(store: Store, f: FunctionSpec, workflow_id: str | None) -> tuple[s
     return None, last
 
 
-def _changes(store: Store, origin: tuple[str, int], f: FunctionSpec) -> str | None:
-    """What differs from the version `f` came from, in words; None if that version cannot be read."""
+def _stored(store: Store, origin: tuple[str, int]) -> dict | None:
+    """A catalog version as a function (spec fields and code); None if it cannot be read."""
     try:
         got = store.get_function(*origin)
     except StoreError:
         return None
-    before = function_hash.interface({**stored_function(got["name"], got["spec"], got["meta"]), "code": got["code"]})
-    after = function_hash.interface(f)
-    out = ["code"] if got["code"] != (f.code or "") else []
+    return {**stored_function(got["name"], got["spec"], got["meta"]), "code": got["code"]}
+
+
+def _changes(store: Store, origin: tuple[str, int], f: FunctionSpec) -> str | None:
+    """What differs from the version `f` came from, in words; None if that version cannot be read."""
+    return _differences(_stored(store, origin), f)
+
+
+def _differences(was: dict | None, f: FunctionSpec) -> str | None:
+    if was is None:
+        return None
+    before, after = function_hash.interface(was), function_hash.interface(f)
+    out = ["code"] if (was.get("code") or "") != (f.code or "") else []
     for key in ("packages", "secrets"):
         added = [x for x in after[key] if x not in before[key]]
         gone = [x for x in before[key] if x not in after[key]]
@@ -166,23 +191,69 @@ def _one_line(text) -> str:
     return " ".join(str(text or "").split())
 
 
-def _label_lines(before: dict | None, after: dict, item: dict, description: str) -> list[str]:
-    """Every change to the labels, in full, and a description that was kept."""
-    keywords = ", ".join(after.get("keywords") or []) or "none"
-    made = " (made from its name and packages: none were proposed)" if item["keywords_from"] == "fallback" else ""
-    if before is None:
-        return [f"keywords: {keywords}{made}"]
-    out = []
-    if after.get("description") != before.get("description"):
-        out.append(f'description: "{_one_line(before.get("description"))}" → "{_one_line(after.get("description"))}"')
-    if after.get("keywords") != before.get("keywords"):
-        out.append(f"keywords: {', '.join(map(str, before.get('keywords') or [])) or 'none'} → {keywords}{made}")
-    if item["status"] == "reuse" and after.get("latest") != before.get("latest"):
-        out.append(f"latest version in function.json: {before.get('latest')} → {after['latest']} (put right)")
-    item["changes_labels"] = bool(out)
-    if description and description != after.get("description"):
-        out.append("its description in the catalog is kept" + (" (edited by hand)" if item["version"] == after["latest"] else ""))
-    return out
+SHORT = 160  # a description in the preview: its first sentence, at most this long (review/gate5.md has it all)
+FULL = "review/gate5.md"
+
+
+def short(text) -> str:
+    """The first sentence, at most SHORT characters; "…" if anything is left out."""
+    t = _one_line(text)
+    m = re.match(r"(.+?[.!?])(?:\s|$)", t)
+    first = m.group(1) if m else t
+    if len(first) > SHORT:
+        return first[:SHORT - 1].rstrip() + "…"
+    return first + (" …" if len(first) < len(t) else "")
+
+
+# Where the description a save writes comes from (plan item "description_from"), as the preview says it.
+SOURCES = {"user": "edited by you", "claude": "written by Claude", "catalog": "kept from the catalog",
+           "session": "from this session", "note": "from this session; it may contain the change request"}
+
+
+def _origin(store: Store, node: FunctionSpec, old: dict) -> dict | None:
+    """Where a step adapted or changed from an existing function came from: {"label", "description",
+    "function"} (the description and function None if they cannot be read). None for one that was not
+    (new, or the user's own model). `old`: the older layout's entries, read once per plan."""
+    cid = node.catalog_id
+    parsed = catalog_reuse.parse(cid)
+    if parsed and parsed[1]:
+        was = _stored(store, parsed)
+        return {"label": cid, "description": (was or {}).get("description"), "function": was}
+    if cid:  # an entry of the older layout, if that is still in the folder
+        if "entries" not in old:
+            try:
+                old["entries"] = catalog.Catalog(store.root).functions
+            except OSError:
+                old["entries"] = {}
+        entry = old["entries"].get(cid)
+        spec = entry.function_spec if entry else None
+        return {"label": f"{spec.name if spec else cid} (older layout)", "description": spec.description if spec else None,
+                "function": spec.model_dump() if spec else None}
+    if node.origin_kind == "cache" and node.source == "adapt":
+        return {"label": "this session's earlier code", "description": None, "function": None}
+    return None
+
+
+def _description(store: Store, name: str, f: FunctionSpec, answers: dict, origin: dict | None,
+                 have: list[int]) -> tuple[str, str, str | None]:
+    """(the description a save writes into the version, where it is from, the origin's label if from there).
+    A step not adapted or changed from an existing function: its own. One that was: what Claude wrote at
+    finalize; if nothing, the catalog's current one, then its origin's; only if neither, its own, which
+    may still be the change it was asked for. The user's edit is not this: it goes to function.json."""
+    if origin is None:
+        return f.description, "session", None
+    if answers.get("proposed_description"):
+        return answers["proposed_description"], "claude", None
+    if have:
+        try:
+            current = store.function_labels(name).get("description")
+        except StoreError:
+            current = None
+        if isinstance(current, str) and current.strip():
+            return current, "catalog", None
+    if origin["description"]:
+        return origin["description"], "origin", origin["label"]
+    return f.description, "note" if f.source == "adapt" else "session", None
 
 
 def _ask(item: dict, question: str, options: list[tuple[str, object]]) -> None:
@@ -190,9 +261,24 @@ def _ask(item: dict, question: str, options: list[tuple[str, object]]) -> None:
                 options=[{"label": label, "answer": answer} for label, answer in options])
 
 
-def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, str]) -> dict:
-    item = {"step": node.name, "name": node.name, "status": "skip", "version": None, "reason": None, "lines": [],
-            "keywords": None, "keywords_from": None, "changes_labels": False, "needs_keywords": False, "seen": None}
+def _user(answers: dict) -> tuple[str | None, list[str] | None]:
+    """The user's own description and keywords for a step, if any."""
+    return (answers.get("user_description"),
+            answers.get("keywords") if answers.get("by") == "user" else None)
+
+
+def _labels(before: dict | None, after: dict) -> dict:
+    keep = ("description", "keywords", "latest")
+    return {"before": {k: before.get(k) for k in keep} if before is not None else None,
+            "after": {k: after.get(k) for k in keep}}
+
+
+def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, str], old: dict) -> dict:
+    item = {"step": node.name, "name": node.name, "status": "skip", "version": None, "reason": None,
+            "keywords": None, "keywords_from": None, "changes_labels": False, "needs_keywords": False, "seen": None,
+            "labels": None, "description_from": None, "description_origin": None, "description_unused": None,
+            "user_description": None, "adapted": False, "origin": None, "change_note": None, "description": None,
+            "description_unused_from": None, "needs_description": False}
     status = ((state.get("mga") or {}).get(node.name) or {}).get("status")
     answers = _answers(state, node)
     for skip, reason in (
@@ -202,17 +288,31 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
             (answers.get("skip"), "you chose not to save it")):
         if skip:
             return {**item, "reason": reason}
+    user_description, user_keywords = _user(answers)
     try:
         src = _linked(store, node, state)
     except DamagedVersion as e:
         return {**item, "status": "refused", "reason": f"the version it came from cannot be used: {e}"}
     if src:
-        # Linked: the version it came from, unchanged. Its labels are not touched, unlike a step saved or
-        # found again below (commit 4), whose description replaces the catalog's: the description a reused
-        # or adapted step has in the session may be an adaptation note, and a note is not a catalog
-        # description. Which description a save may write is settled at Gate 5 (step 13, commit 8).
-        return {**item, "status": "linked", "name": src["name"], "version": src["version"],
-                "reason": "unchanged from the catalog"}
+        # Linked: the version it came from, unchanged: nothing is written, not even its labels, unless the
+        # user edited them at Gate 5. Its description in the session is not used: it may be an adaptation
+        # note, and a note is not a catalog description (a step saved or found again below writes the
+        # description _description chooses).
+        item.update(status="linked", name=src["name"], version=src["version"], reason="unchanged from the catalog")
+        if user_description is not None or user_keywords is not None:
+            try:
+                item["seen"] = store.seen(src["name"])
+                before, after = store.next_labels(src["name"], src["version"], None, user_keywords,
+                                                  user_keywords is not None, user_description)
+            except CatalogUnavailable:
+                raise
+            except (StoreError, ValueError) as e:
+                return {**item, "status": "refused", "reason": str(e)}
+            item.update(labels=_labels(before, after), changes_labels=any(
+                            after.get(k) != (before or {}).get(k) for k in ("description", "keywords")), keywords=user_keywords,
+                        keywords_from="user" if user_keywords is not None else None, user_description=user_description,
+                        description_from="user" if user_description is not None else None)
+        return item
 
     name = item["name"] = answers.get("name") or node.name
     another = ("Save under another name", {"name": "<the name the user gives>"})
@@ -231,6 +331,7 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
     taken[name] = node.name
 
     f = node.model_copy(update={"name": name})
+    origin = _origin(store, node, old)
     entry_words, by = answers.get("keywords"), answers.get("by")
     try:
         item["seen"] = store.seen(name)
@@ -251,19 +352,61 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
                      [(f"Save as `{name}@v{max(have) + 1}`", "new_version"), another, dont])
                 return item
             item["reason"] = why or "as you chose"
+        if origin and not (item["reason"] or "").startswith(("adapted from", "from " + str(node.catalog_id))):
+            changed = _differences(origin["function"], f)
+            how = "adapted from" if node.source == "adapt" else "from"
+            item["reason"] = "; ".join(x for x in (item["reason"], f"{how} {origin['label']}"
+                                                   + (f"; changed: {changed}" if changed else "")) if x)
         item["status"] = "reuse" if same else "save"
         item["version"] = same or max(have, default=0) + 1
         if entry_words and (by == "user" or not has_words):
             item.update(keywords=entry_words, keywords_from=by)
         elif not have:
             item.update(keywords=fallback_keywords(f), keywords_from="fallback")
-        before, after = store.next_labels(name, item["version"], f.description, item["keywords"], relabel=True)
-        item["lines"] = _label_lines(before, after, item, f.description)
+        text, source, from_label = _description(store, name, f, answers, origin, have)
+        item.update(adapted=origin is not None, origin=origin and origin["label"], description_from=source,
+                    description_origin=from_label, user_description=user_description,
+                    needs_description=origin is not None and source != "claude" and user_description is None)
+        if origin is not None and node.source == "adapt":
+            item["change_note"] = (state.get("adaptation_notes") or {}).get(node.name) or None
+        before, after = store.next_labels(name, item["version"], text, item["keywords"], relabel=True,
+                                          user_description=user_description)
+        item["labels"] = _labels(before, after)
+        item["changes_labels"] = before is not None and any(after.get(k) != before.get(k) for k in (
+            "description", "keywords", *(("latest",) if item["status"] == "reuse" else ())))
+        if user_description is not None:
+            item["description_from"] = "user"
+        elif after["description"] != text:
+            # the catalog's is kept: edited by hand (for the latest version), or a newer version's
+            item["description_unused_from"] = _source(item)
+            item["description_from"] = "hand" if item["version"] == after["latest"] else "newer"
+            item["description_unused"] = text
+        item["description"] = text
     except CatalogUnavailable:
         raise
     except (StoreError, ValueError) as e:
-        item.update(status="refused", reason=str(e), needs_keywords=False)
+        item.update(status="refused", reason=str(e), needs_keywords=False, needs_description=False)
     return item
+
+
+def _stale(state: dict, nodes: list[FunctionSpec]) -> list[dict]:
+    """The user's edits and answers that were for code a step no longer has: shown, not used, not dropped."""
+    now = {n.name: function_hash.code_hash(n.code or "") for n in nodes}
+    out = []
+    for step, a in sorted((state.get("catalog_answers") or {}).items()):
+        if step not in now or not isinstance(a, dict) or a.get("code") == now[step]:
+            continue
+        what = [f'description "{short(a.get("user_description"))}"' if a.get("user_description") else None,
+                f"keywords {', '.join(a.get('keywords') or [])}" if a.get("by") == "user" else None,
+                f"the name `{a['name']}`" if a.get("name") else None,
+                "a new version" if a.get("new_version") else None, "don't save it" if a.get("skip") else None]
+        if what := [w for w in what if w]:
+            out.append({"step": step, "what": "; ".join(what)})
+    w = state.get("catalog_workflow_answers") or {}
+    if w.get("description") and w.get("workflow_id") != state.get("workflow_id"):
+        out.append({"step": None, "what": f'workflow description "{short(w["description"])}" (it was for '
+                                          f'{w.get("workflow_id")})'})
+    return out
 
 
 def _nodes(state: dict) -> list[FunctionSpec]:
@@ -289,7 +432,8 @@ def _blocked(item: dict) -> str:
 def _plan_workflow(store: Store, state: dict, steps: list[dict]) -> dict:
     """The workflow part of the plan: "none" (no published version), "refused", "save" or "same"."""
     wid = state.get("workflow_id")
-    item = {"workflow_id": wid, "status": "none", "reason": None, "name": None, "version": None, "seen": None, "from": None}
+    item = {"workflow_id": wid, "status": "none", "reason": None, "name": None, "version": None, "seen": None, "from": None,
+            "user_description": None, "description_before": None}
     if not wid:
         return {**item, "reason": "no published version to store (Gate 4 approval publishes it)"}
     try:
@@ -306,7 +450,15 @@ def _plan_workflow(store: Store, state: dict, steps: list[dict]) -> dict:
     hashes = {step: function_hash.code_hash(code) for step, code in pub["code"].items()}
     if differ := [step for step, h in hashes.items() if step not in nodes or function_hash.code_hash(nodes[step].code or "") != h]:
         return {**item, "status": "refused", "reason": f"step(s) {', '.join(differ)} differ from the published version"}
-    return {**item, **catalog_workflow.plan(store, state, pub, hashes, project=_project_of(state))}
+    item.update(catalog_workflow.plan(store, state, pub, hashes, project=_project_of(state)))
+    w = state.get("catalog_workflow_answers") or {}
+    if item["status"] in ("save", "same") and w.get("description") and w.get("workflow_id") == wid:
+        try:
+            item["description_before"] = store.workflow_labels(item["name"]).get("description")
+        except StoreError:
+            item["description_before"] = None
+        item["user_description"] = w["description"]
+    return item
 
 
 def _project_of(state: dict):
@@ -318,78 +470,210 @@ def _project_of(state: dict):
 
 def make_plan(state: dict) -> dict:
     """What a save would do now, from the session's state and its catalog. Writes nothing."""
-    store, taken = _store(state), {}
+    store, taken, old = _store(state), {}, {}
     store.check_format()
-    steps = [_plan_step(store, n, state, taken) for n in _nodes(state)]
+    nodes = _nodes(state)
+    steps = [_plan_step(store, n, state, taken, old) for n in nodes]
     workflow = _plan_workflow(store, state, steps)
-    text = json.dumps([str(store.root), state.get("workflow_id"), steps, workflow], sort_keys=True)
+    stale = _stale(state, nodes)
+    text = json.dumps([str(store.root), state.get("workflow_id"), steps, workflow, stale], sort_keys=True)
     plan = {"plan": hashlib.sha256(text.encode()).hexdigest()[:8], "catalog_dir": str(store.root), "steps": steps,
-            "workflow": workflow,
+            "workflow": workflow, "stale": stale,
             "needs_keywords": [i["step"] for i in steps if i["needs_keywords"]],
+            "needs_description": [{"step": i["step"], "name": i["name"], "from": i["origin"],
+                                   "description": i["description"] if i["description_from"] != "note" else None,
+                                   "note": i["change_note"]} for i in steps if i.get("needs_description")],
             "questions": [{k: i[k] for k in ("step", "question", "options")} for i in steps if i["status"] == "ask"]}
-    return {**plan, "lines": plan_lines(plan), "workflow_line": workflow_line(workflow)}
+    return {**plan, "lines": plan_lines(plan), "detail_lines": plan_lines(plan, detailed=True),
+            "workflow_line": workflow_line(workflow), "options": options(plan)}
 
 
-def workflow_line(w: dict) -> str:
-    if w["status"] == "none":
-        return f"- {w['reason']}"
-    at = f"`{w['workflow_id']}`"
-    if w["status"] == "refused":
-        return f"- {at} — **cannot be saved:** {w['reason']}"
-    if w["status"] == "same":
-        return f"- {at} — already in the catalog {w['from']}: nothing to write"
-    return f"- {at} — new version {w['version']} of `{w['name']}`, using the function versions above (uses.json)"
+# ── what the user sees ───────────────────────────────────────────────────────
+
+def _text(value, detailed: bool) -> str:
+    return f'"{_one_line(value) if detailed else short(value)}"'
 
 
-def plan_lines(plan: dict) -> list[str]:
-    """The plan for the user: each step, with every label change under it."""
-    out = []
-    for i in plan["steps"]:
-        step, at = f"- `{i['step']}`", f"`{i['name']}@v{i['version']}`"
-        if i["name"] != i["step"]:
-            at += f" (the step stays `{i['step']}`)"
+def _source(i: dict) -> str:
+    if i["description_from"] == "origin":
+        return f"from {i['description_origin']}"
+    return SOURCES[i["description_from"]]
+
+
+def _description_lines(i: dict, detailed: bool) -> list[str]:
+    if not i["labels"] or not i["description_from"]:
+        return []
+    before, after = (i["labels"] or {}).get("before"), (i["labels"] or {}).get("after") or {}
+    new, how = after.get("description"), i["description_from"]
+    if how in ("hand", "newer"):
+        kept = ("the catalog's is kept, edited by hand" if how == "hand" else
+                "the catalog's is kept: it is the latest version's")
+        out = [f"description: {kept} ({_text(new, detailed)})"]
+        unused, by = i["description_unused"], i["description_unused_from"]
+        if how == "hand" and unused and detailed:
+            out.append(f"not used: {_text(unused, True)} ({by})")
+        elif how == "hand" and unused and by == SOURCES["claude"]:
+            out[-1] += f"; the text Claude wrote is in {FULL}"
+        return out
+    if before is None:
+        return [f"description: {_text(new, detailed)} ({_source(i)})"]
+    old = before.get("description")
+    if old == new:
+        return []
+    line = f"description: {_text(old, detailed)} → {_text(new, detailed)} ({_source(i)})"
+    if not detailed and short(old) == short(new):
+        line += f" — the shortened texts look the same, but the full texts differ: see {FULL}"
+    return [line]
+
+
+def _keyword_lines(i: dict) -> list[str]:
+    before, after = (i["labels"] or {}).get("before"), (i["labels"] or {}).get("after") or {}
+    made = " (made from its name and packages: none were proposed)" if i["keywords_from"] == "fallback" else ""
+    by = " (edited by you)" if i["keywords_from"] == "user" else ""
+    words = ", ".join(after.get("keywords") or []) or "none"
+    if before is None:
+        return []  # on the step's line
+    if after.get("keywords") == before.get("keywords"):
+        return []
+    return [f"keywords: {', '.join(map(str, before.get('keywords') or [])) or 'none'} → {words}{made}{by}"]
+
+
+def _step_lines(i: dict, detailed: bool) -> list[str]:
+    at = f"`{i['name']}@v{i['version']}`"
+    if i["name"] != i["step"]:
+        at += f" (the step stays `{i['step']}`)"
+    head = f"- `{i['step']}` → "
+    if i["status"] == "linked":
+        head += f"linked {at}, reused unchanged" + ("; its labels change" if i["changes_labels"] else ": nothing to write")
+    elif i["status"] == "reuse":
+        head += f"already there as {at}" + (" (its labels change)" if i["changes_labels"] else " (no change)")
+    elif i["version"] == 1:
+        words = ", ".join((i["labels"] or {}).get("after", {}).get("keywords") or []) or "none"
+        made = " (made from its name and packages: none were proposed)" if i["keywords_from"] == "fallback" else ""
+        head += f"new {at}" + (f" ({i['reason']})" if i["reason"] else "") + f" · keywords: {words}{made}"
+    else:
+        head += f"new version {at} ({i['reason']})"
+    out = [head]
+    sub = _description_lines(i, detailed) + _keyword_lines(i)
+    after, before = (i["labels"] or {}).get("after") or {}, (i["labels"] or {}).get("before")
+    if i["status"] == "reuse" and before is not None and after.get("latest") != before.get("latest"):
+        sub.append(f"latest version in function.json: {before.get('latest')} → {after['latest']} (put right)")
+    if i["change_note"] and i["status"] == "save":
+        sub.append(f"what changed: {_text(i['change_note'], detailed)}")
+    return out + [f"  - {line}" for line in sub]
+
+
+def plan_lines(plan: dict, detailed: bool = False) -> list[str]:
+    """The plan for the user: counts first, then each step that writes something or needs something, with
+    its label changes under it; steps linked unchanged and skipped steps on one line each. `detailed` (the
+    review file): every step on its own line, and every text in full."""
+    steps = plan["steps"]
+    kinds = (("new", lambda i: i["status"] == "save" and i["version"] == 1),
+             ("new version", lambda i: i["status"] == "save" and i["version"] > 1),
+             ("already there", lambda i: i["status"] == "reuse"), ("linked", lambda i: i["status"] == "linked"),
+             ("skipped", lambda i: i["status"] == "skip"), ("need your answer", lambda i: i["status"] == "ask"),
+             ("cannot be saved", lambda i: i["status"] == "refused"))
+    counts = [(label, sum(map(test, steps))) for label, test in kinds]
+    plural = {"new version": "new versions"}
+    out = [f"Functions: {len(steps)} — " + ", ".join(f"{n} {plural.get(label, label) if n > 1 else label}"
+                                                     for label, n in counts if n)]
+    folded_linked = [i for i in steps if i["status"] == "linked" and not i["changes_labels"] and not detailed]
+    folded_skip = [i for i in steps if i["status"] == "skip" and not detailed]
+    for i in steps:
+        if i in folded_linked or i in folded_skip:
+            continue
         if i["status"] == "skip":
-            out.append(f"{step} — skipped: {i['reason']}")
+            out.append(f"- `{i['step']}` → skipped: {i['reason']}")
         elif i["status"] == "refused":
-            out.append(f"{step} — **cannot be saved:** {i['reason']}")
+            out.append(f"- `{i['step']}` → **cannot be saved:** {i['reason']}")
         elif i["status"] == "ask":
-            out.append(f"{step} — **needs your answer:** {i['question']}")
-        elif i["status"] == "linked":
-            out.append(f"{step} — {at}, reused unchanged: nothing to write")
-        elif i["status"] == "reuse":
-            out.append(f"{step} — already there as {at}: " + ("no new version, labels change" if i["changes_labels"] else "no change"))
-        elif i["version"] == 1:
-            out.append(f"{step} — new function {at}")
+            out.append(f"- `{i['step']}` → **needs your answer:** {i['question']}")
         else:
-            out.append(f"{step} — new version {at} ({i['reason']})")
-        out += [f"  - {line}" for line in i["lines"]]
+            out += _step_lines(i, detailed)
+    if folded_linked:
+        out.append("- linked, reused unchanged (nothing to write): " + ", ".join(
+            f"`{i['name']}@v{i['version']}`" + (f" (step `{i['step']}`)" if i["name"] != i["step"] else "")
+            for i in folded_linked))
+    if folded_skip:
+        out.append("- skipped: " + ", ".join(f"`{i['step']}` ({i['reason']})" for i in folded_skip))
+    if plan.get("stale"):
+        out += ["", "Edits that no longer apply (made for code the step no longer has; make them again if they still fit):"]
+        out += [f"- {'`' + x['step'] + '`' if x['step'] else 'the workflow'}: {x['what']}" for x in plan["stale"]]
     return out
 
 
-def preview_lines(state: dict) -> list[str]:
-    """For Gate 5's preview (spec.save_preview)."""
+def workflow_line(w: dict, detailed: bool = False) -> str:
+    if w["status"] == "none":
+        return f"Workflow: none to save: {w['reason']}"
+    at = f"Workflow: `{w['workflow_id']}` → "
+    if w["status"] == "refused":
+        return at + f"**cannot be saved:** {w['reason']}"
+    described = ""
+    if w.get("user_description") and w["user_description"] != w.get("description_before"):
+        described = (f"\n  - description: " + (f"{_text(w['description_before'], detailed)} → "
+                                               if w.get("description_before") else "")
+                     + f"{_text(w['user_description'], detailed)} (edited by you)")
+    if w["status"] == "same":
+        return at + f"already in the catalog {w['from']}: " + \
+            ("only its description changes" if described else "nothing to write") + described
+    return at + f"new version {w['version']} of `{w['name']}`" + described
+
+
+def options(plan: dict) -> list[str]:
+    """Gate 5's options: "Save functions only" if a function can be saved, "Save functions and workflow"
+    if the workflow can; "Stop here" only when nothing can be saved (a question needs two options)."""
+    functions = any(i["status"] in ("save", "reuse", "linked") for i in plan["steps"])
+    workflow = plan["workflow"]["status"] in ("save", "same")
+    out = (["Save functions only"] if functions else []) + (["Save functions and workflow"] if workflow else [])
+    return out + ["Don't save"] + ([] if out else ["Stop here"])
+
+
+EDITING = ('To change a description or keywords, choose "Other" and type, one per line: '
+           '`description for <step>: <text>`, `keywords for <step>: word, word`, or `description for the workflow: <text>`.')
+
+
+def preview_lines(state: dict, detailed: bool = False) -> list[str]:
+    """For Gate 5's preview (spec.save_preview): the functions, then the workflow."""
     plan = make_plan(state)
-    return ["Functions in the catalog (the layout reuse reads; the older layout is still written beside it):",
-            *plan["lines"], "", "Workflow in the catalog (Save workflow and Save both save its functions first):",
-            plan["workflow_line"], "", f"Plan `{plan['plan']}`: if the catalog or your answers change after this, "
-            "the save stops and shows a new plan."]
+    return [f"Plan `{plan['plan']}`" + ("" if not detailed else ": if the catalog or your answers change after this, "
+                                         "the save stops and shows a new plan"), "",
+            *(plan["detail_lines"] if detailed else plan["lines"]), "", workflow_line(plan["workflow"], detailed)]
 
 
 # ── commands ─────────────────────────────────────────────────────────────────
 
+PARTS = ("keywords", "user_keywords", "descriptions", "user_descriptions", "answers")
+CLAUDES, USERS = 600, 2000  # longest description Claude (1-3 sentences) and the user may write
+
+
+def _a_description(step: str, text, longest: int) -> str:
+    if not isinstance(text, str) or not text.strip():
+        raise InputError(f"{step}: a description is text, and not empty")
+    if len(text := text.strip()) > longest:
+        raise InputError(f"{step}: the description is {len(text)} characters; at most {longest}")
+    return text
+
+
 def set_answers(session: Path, data) -> dict:
-    if not isinstance(data, dict) or (unknown := set(data) - {"keywords", "user_keywords", "answers"}):
-        raise InputError("the file must be an object with keywords, user_keywords and answers"
+    if not isinstance(data, dict) or (unknown := set(data) - {*PARTS, "workflow_description"}):
+        raise InputError(f"the file must be an object with {', '.join(PARTS)} and workflow_description"
                          + (f", not {', '.join(sorted(unknown))}" if isinstance(data, dict) else ""))
-    if not all(isinstance(v, dict) for v in data.values()):
-        raise InputError("keywords, user_keywords and answers must each be an object {step: ...}")
+    if not all(isinstance(data[k], dict) for k in PARTS if k in data):
+        raise InputError(f"{', '.join(PARTS)} must each be an object {{step: ...}}")
     kept: list[str] = []
+    kept_descriptions: list[str] = []
 
     def change(state: dict) -> None:
         _refuse_execution(state)
         nodes = {n.name: n for n in _nodes(state)}
-        if unknown := sorted({step for part in data.values() for step in part} - set(nodes)):
+        if unknown := sorted({step for part in PARTS for step in data.get(part) or {}} - set(nodes)):
             raise InputError(f"no such step: {', '.join(unknown)} (steps: {', '.join(nodes)})")
+        if data.get("descriptions"):
+            plan = {i["step"]: i for i in make_plan(state)["steps"]}
+            if wrong := sorted(s for s in data["descriptions"] if not plan[s]["adapted"]
+                               or plan[s]["status"] not in ("save", "reuse")):
+                raise InputError(f"Claude writes descriptions only for the steps in the plan's needs_description, "
+                                 f"not {', '.join(wrong)}: a step not adapted keeps its own")
         answers = {k: v for k, v in (state.get("catalog_answers") or {}).items() if k in nodes}
 
         def entry(step: str) -> dict:
@@ -409,6 +693,18 @@ def set_answers(session: Path, data) -> dict:
             if not (words := clean_keywords(given)):
                 raise InputError(f"{step}: no keyword is left without stop words and numbers")
             entry(step).update(keywords=words, by="user")
+        for step, given in (data.get("descriptions") or {}).items():
+            text, e = _a_description(step, given, CLAUDES), entry(step)
+            e.update(proposed_description=text)  # kept: if the user's edit goes, Claude's is next
+            if e.get("user_description"):
+                kept_descriptions.append(step)
+        for step, given in (data.get("user_descriptions") or {}).items():
+            entry(step).update(user_description=_a_description(step, given, USERS))
+        if "workflow_description" in data:
+            if not state.get("workflow_id"):
+                raise InputError("this session has no published workflow version to describe")
+            state["catalog_workflow_answers"] = {"workflow_id": state["workflow_id"], "description":
+                                                 _a_description("the workflow", data["workflow_description"], USERS)}
         for step, given in (data.get("answers") or {}).items():
             e = entry(step)
             if given == "skip":
@@ -421,7 +717,69 @@ def set_answers(session: Path, data) -> dict:
                 raise InputError(f'{step}: an answer is "new_version", "skip" or {{"name": "..."}}, not {given!r}')
         state["catalog_answers"] = answers
     state = runstate.update(session, change)
-    return {"ok": True, **({"kept_the_users_keywords": kept} if kept else {}), **make_plan(state)}
+    return {"ok": True, **({"kept_the_users_keywords": kept} if kept else {}),
+            **({"kept_the_users_descriptions": kept_descriptions} if kept_descriptions else {}), **make_plan(state)}
+
+
+EDIT = re.compile(r"(description|keywords)\s+for\s+(.+?)\s*:\s*(.*)", re.I | re.S)
+WORKFLOW = ("the workflow", "workflow")
+
+
+def parse_edits(text: str, state: dict) -> dict:
+    """The user's "Other" text at Gate 5 as set_answers data. NotAnEdit if a line is not an edit (the text is
+    a question or a request: nothing is changed); InputError for an edit that cannot be made."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise NotAnEdit("the text is empty")
+    plan = make_plan(state)
+    steps = {i["step"]: i for i in plan["steps"]}
+    by_name = {i["name"]: i for i in plan["steps"] if i["status"] in ("save", "reuse", "linked")}
+    w = plan["workflow"]
+    workflow_names = {*WORKFLOW, *(x for x in (w["workflow_id"], w["name"]) if x)}
+    data: dict = {}
+    for line in lines:
+        m = EDIT.fullmatch(line)
+        if not m:
+            raise NotAnEdit(f"not an edit: {line!r}")
+        what, target, value = m.group(1).lower(), m.group(2).strip().strip("`'\"").strip(), m.group(3).strip()
+        if not value:
+            raise InputError(f"{line!r}: nothing after the colon")
+        if target.lower() in workflow_names:
+            if what == "keywords":
+                raise InputError("a workflow has no keywords; its description can be changed")
+            if w["status"] not in ("save", "same"):
+                raise InputError(f"the workflow cannot be saved ({w['reason']}), so its description cannot be changed")
+            data["workflow_description"] = value
+            continue
+        item = steps.get(target) or by_name.get(target)
+        if item is None:
+            raise InputError(f"no step {target!r}; the steps are {', '.join(f'`{s}`' for s in steps)}, and the workflow")
+        if item["status"] not in ("save", "reuse", "linked"):
+            raise InputError(f"`{item['step']}` is not saved ({_blocked(item)}), so its {what} cannot be changed")
+        if what == "keywords":
+            data.setdefault("user_keywords", {})[item["step"]] = [w.strip() for w in value.split(",") if w.strip()]
+        else:
+            data.setdefault("user_descriptions", {})[item["step"]] = value
+    return data
+
+
+class NotAnEdit(Exception):
+    pass
+
+
+def edit(session: Path, text: str) -> dict:
+    """Gate 5's "Other" text: make the edits it names (descriptions, keywords) and plan again; or, if it is
+    not one, change nothing. Either way the preview is shown again and the user asked again."""
+    state = runstate.load(session)
+    _refuse_execution(state)
+    try:
+        data = parse_edits(text, state)
+    except NotAnEdit as e:
+        return {"ok": False, "not_an_edit": True, "error": f"{e}; nothing was changed. If it asks for something "
+                "else, answer it, then show the preview and ask again", **make_plan(state)}
+    return {**set_answers(session, data), "edited": sorted({s for part in data.values() if isinstance(part, dict)
+                                                           for s in part} | ({"the workflow"} if
+                                                           "workflow_description" in data else set()))}
 
 
 def _refuse_execution(state: dict) -> None:
@@ -462,13 +820,17 @@ def save(session: Path, plan_id: str, workflow: bool = False) -> dict:
             i = todo[0]
             try:
                 created = False
-                if i["status"] == "save" or i["changes_labels"]:
-                    f = nodes[i["step"]].model_copy(update={"name": i["name"]})
+                if i["status"] == "linked" and i["changes_labels"]:  # the user's edits: labels only
+                    store.relabel(i["name"], i["version"], i["keywords"] if i["keywords_from"] == "user" else None,
+                                  i["user_description"], expect=i["seen"])
+                elif i["status"] == "save" or i["changes_labels"]:
+                    f = nodes[i["step"]].model_copy(update={"name": i["name"], "description": i["description"]})
                     origin = catalog_reuse.parse(f.catalog_id)  # name@v<N>: the catalog version it came from
                     created = store.save_function(f, workflow=state.get("workflow_id") or "", keywords=i["keywords"],
                                                   relabel=True, expect=i["seen"],
                                                   derived_from=catalog_reuse.label(*origin) if origin and origin[1]
-                                                  else None)["created"]
+                                                  else None, user_description=i["user_description"],
+                                                  change_note=i["change_note"])["created"]
                 saved.append({"step": i["step"], "name": i["name"], "version": i["version"], "created": created,
                               "labels_changed": i["changes_labels"], **({"linked": True} if i["status"] == "linked" else {})})
                 record(i)
@@ -502,7 +864,8 @@ def _save_workflow(session: Path, store: Store, plan: dict, functions_failed) ->
         pub = catalog_workflow.published(state)
         files = catalog_workflow.files_to_store(pub, catalog_workflow.uses(pub, state.get("catalog_functions") or {}),
                                                 _project_of(state) or ids.project_of_path(session), state.get("run_id"))
-        got = store.save_workflow(pub["name"], pub["version"], files, expect=w["seen"])
+        got = store.save_workflow(pub["name"], pub["version"], files, expect=w["seen"],
+                                  description=w.get("user_description"))
     except (NotStorable, StoreError, OSError) as e:
         return {**out, "reason": f"{e}. {nothing}"}
     out.update(ok=True, name=got["name"], version=got["version"], saved=got["created"], already_there=not got["created"])
@@ -519,11 +882,13 @@ def _save_workflow(session: Path, store: Store, plan: dict, functions_failed) ->
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="catalog_save.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ("plan", "set", "save"):
+    for cmd in ("plan", "set", "edit", "save"):
         sp = sub.add_parser(cmd)
         runstate.add_session_flag(sp)
         if cmd == "set":
             sp.add_argument("--json", required=True)
+        if cmd == "edit":
+            sp.add_argument("--file", help="the user's text (default: read from stdin)")
         if cmd == "save":
             sp.add_argument("--plan", required=True, help="the plan's ID, as the user saw it")
             sp.add_argument("--workflow", action="store_true", help="also save the workflow, after its functions")
@@ -540,6 +905,9 @@ def main(argv=None) -> int:
             result = {"ok": True, **make_plan(state)}
         elif args.cmd == "set":
             result = set_answers(session, json.loads(Path(args.json).read_text()))
+        elif args.cmd == "edit":
+            text = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.buffer.read().decode("utf-8")
+            result = edit(session, text)
         else:
             result = save(session, args.plan, args.workflow)
     except (InputError, StoreError, OSError, ValueError) as e:

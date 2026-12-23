@@ -1036,6 +1036,18 @@ def catalog_sources(spec: WorkflowSpec, store: "catalog_store.Store", earlier: d
     return out
 
 
+def adaptation_notes(spec: WorkflowSpec, enriched: WorkflowSpec, by_node: dict) -> dict:
+    """{step: note} for each adapted step whose decision had adaptation_notes: what it was asked to change.
+    The step's description holds it too until resolve rewrites that; Gate 5 keeps it with the version
+    (meta.json change_note), and never takes it as a catalog description."""
+    out = {}
+    for o, n in zip(spec.nodes, enriched.nodes):
+        note = (by_node.get(o.name) or {}).get("adaptation_notes")
+        if n.source == "adapt" and isinstance(note, str) and note.strip():
+            out[n.name] = note.strip()
+    return out
+
+
 def cmd_apply_candidates(args) -> dict:
     session = Path(args.session)
     s = load_state(session)
@@ -1074,6 +1086,7 @@ def cmd_apply_candidates(args) -> dict:
     with_candidates = apply_renames(spec, enriched, log)
     summary = [candidate_summary(n) for n in with_candidates.nodes]
     s["catalog_sources"] = catalog_sources(with_candidates, store, s.get("catalog_sources") or {}, notes)
+    s["adaptation_notes"] = adaptation_notes(spec, with_candidates, by_node)
     s["enriched_spec"] = dump(with_candidates)
     s["enriched_basis"] = spec_hash(s["spec"])
     s["candidates"] = summary
@@ -1953,11 +1966,11 @@ GATE_OWNER = {1: "skeleton", 2: "resolve", 3: "generate", 4: "emit"}
 # Fields copied from the approval snapshot (besides spec), per start point.
 START_COPY = {
     "reuse": (),
-    "resolve": ("enriched_spec", "enriched_basis", "spec_basis", "candidates", "catalog_sources"),
-    "generate": ("enriched_spec", "spec_basis", "catalog_sources"),
-    "emit": ("enriched_spec", "spec_basis", "mga", "catalog_sources"),
+    "resolve": ("enriched_spec", "enriched_basis", "spec_basis", "candidates", "catalog_sources", "adaptation_notes"),
+    "generate": ("enriched_spec", "spec_basis", "catalog_sources", "adaptation_notes"),
+    "emit": ("enriched_spec", "spec_basis", "mga", "catalog_sources", "adaptation_notes"),
     "finalize": ("enriched_spec", "spec_basis", "mga", "validation", "draft_dir", "draft_spec_hash",
-                 "catalog_sources") + VERSION_OUTPUTS,
+                 "catalog_sources", "adaptation_notes") + VERSION_OUTPUTS,
 }
 INIT_FLAGS = ("user_model", "context_file", "catalog_dir", "config_catalog_dir", "mga_retries",
               "config_mga_retries", "reuse_search", "config_reuse_search", "project_dir")
@@ -2993,7 +3006,7 @@ def show_gate(s: dict, gate: int, detailed: bool = False) -> str:
     if gate == 5:
         if runstate.is_execution(s):
             return execution_summary_md(s)
-        return "\n".join([summary_md(s), "", *save_preview(s)])
+        return "\n".join([summary_md(s), "", *save_preview(s, detailed)])
     raise InputError("--gate must be 1-5")
 
 
@@ -3216,39 +3229,60 @@ def bundle_files(bundle_dir) -> list[str]:
     return [f"- `{p.relative_to(root).as_posix()}` ({p.stat().st_size:,} bytes)" for p in files]
 
 
-def save_preview(s: dict) -> list[str]:
-    """Gate 5: what saving would store (the catalog's own dry runs; nothing is written)."""
-    out = ["### What would be saved", "", f"Catalog: `{s.get('catalog_dir')}`"]
+OLDER_LAYOUT = "The older catalog layout is still written beside this one until it is removed"
+
+
+def _older_layout_line(s: dict) -> str:
+    """The older layout in one line (catalog.py's own dry runs; nothing is written). What it refuses never
+    stops the save to the new layout."""
     try:
         C = catalog_mod
         spec = spec_of(s.get("spec"))
         cat = C.Catalog(Path(s["catalog_dir"]).expanduser())
-        fns = C.save_functions(cat, spec, s, only_verified=True, dry_run=True)
+        C.save_functions(cat, spec, s, only_verified=True, dry_run=True)
         wf = C.save_workflow(cat, spec, dry_run=True, workflow_id=s.get("workflow_id"),
                              content_hash=s.get("workflow_content_hash"))
-        blocked = C.deployed_run_problem(s)
-    except Exception as e:  # noqa: BLE001 — the preview is informational; finalize runs the real dry runs
-        return out + [f"- (could not preview: {type(e).__name__}: {e})"]
-    out += ["", "Functions (only verified ones are saved):"]
-    out += [f"- `{x['name']}` — would be stored (keywords: {', '.join(x['keywords'])})" for x in fns["stored"]]
-    out += [f"- `{x['name']}` — skipped: {x['reason']}" for x in fns["skipped"]]
+    except Exception as e:  # noqa: BLE001 — informational
+        return f"{OLDER_LAYOUT}; its preview could not run ({type(e).__name__}: {e}), which does not stop this save."
+    if wf.get("workflow_id") and not wf.get("ok") and not wf.get("already_in_catalog"):
+        return f"{OLDER_LAYOUT}; there the workflow entry cannot be stored ({wf.get('error')}), which does not stop this save."
+    return OLDER_LAYOUT + "."
+
+
+def save_preview(s: dict, detailed: bool = False) -> list[str]:
+    """Gate 5: what saving would store (catalog_save.py's plan; nothing is written). `detailed`: the review
+    file's form, with every step on its own line and every text in full."""
+    out = ["### What would be saved", "", f"Catalog: `{s.get('catalog_dir')}`"]
     try:
         import catalog_save
-        out += ["", *catalog_save.preview_lines(s)]
-    except Exception as e:  # noqa: BLE001 — as above; catalog_save.py plan gives the error itself
-        out += ["", f"Functions in the new catalog layout: could not preview ({type(e).__name__}: {e})"]
-    if not wf.get("workflow_id"):
-        line = "no published version to store (Gate 4 approval publishes it)"
-    elif wf.get("already_in_catalog"):
-        line = f"`{wf['workflow_id']}` is already in the catalog; nothing new is stored"
-    elif wf.get("ok"):
-        line = f"would be stored as `{wf['workflow_id']}` (the version Gate 4 published)"
-    else:
-        line = f"cannot be stored: {wf.get('error')}"
-    out += ["", f"Workflow `{spec.name}`: {line}"]
+        out += [*catalog_save.preview_lines(s, detailed)]
+    except Exception as e:  # noqa: BLE001 — informational; catalog_save.py plan gives the error itself
+        out += ["", f"Functions in the catalog: could not preview ({type(e).__name__}: {e})"]
+    out += ["", _older_layout_line(s)]
+    try:
+        blocked = catalog_mod.deployed_run_problem(s)
+    except Exception:  # noqa: BLE001
+        blocked = None
     if blocked:
         out += ["", f"**Saving is refused for now:** {blocked}"]
+    try:
+        import catalog_save
+        out += ["", catalog_save.EDITING]
+    except Exception:  # noqa: BLE001
+        pass
     return out
+
+
+GATE5_FALLBACK = ["Save functions only", "Save functions and workflow", "Don't save"]
+
+
+def gate5_options(s: dict) -> list[str]:
+    """What can be saved now (catalog_save.options); all three if the plan cannot be made (the save says why)."""
+    try:
+        import catalog_save
+        return catalog_save.make_plan(s)["options"]
+    except Exception:  # noqa: BLE001 — the preview shows the error
+        return GATE5_FALLBACK
 
 
 def summary_md(s: dict) -> str:
@@ -3349,7 +3383,7 @@ GATE_OPTIONS = {1: ["Approve", "Stop here"], 2: ["Approve", "Stop here"],
                 3: ["Approve", "Show the full code", "Stop here"],
                 4: [FAASR_OPTION, "Approve & run on Pegasus",
                     "Approve, no deploy", "Stop here"],  # set per call: gate4_options(s)
-                5: ["Save functions", "Save workflow", "Save both", "Don't save"]}
+                5: GATE5_FALLBACK}  # set per call: gate5_options(s)
 
 
 def cmd_show(args) -> dict:
@@ -3367,8 +3401,9 @@ def cmd_show(args) -> dict:
     else:
         md = show_gate(s, args.gate) + "\n\n" + marker
         review.parent.mkdir(parents=True, exist_ok=True)
-        # Gate 4's review file is the detailed version (every file each target would write).
-        full = show_gate(s, 4, detailed=True) + "\n\n" + marker if args.gate == 4 else md
+        # Gate 4's and 5's review files are the detailed version (every file each target would write;
+        # every step and text in full).
+        full = show_gate(s, args.gate, detailed=True) + "\n\n" + marker if args.gate in (4, 5) else md
         review.write_text(full + ("\n\n" + full_code(s) if args.gate == 3 else "") + "\n")
         if args.gate == 4 and not s.get("workflow_id"):  # what approval compares its real ID with
             shown = provisional_id(s)
@@ -3380,7 +3415,8 @@ def cmd_show(args) -> dict:
     if args.gate == 1 and not getattr(args, "full", False):
         q = gate1_question(s)  # the outline is in the question text too (not a preview)
     return {"ok": True, "markdown": md, "marker": marker, "question": q, "header": f"Gate {args.gate}",
-            "options": gate4_options(s) if args.gate == 4 else GATE_OPTIONS[args.gate], "review_file": str(review), "review_line": f"Full review: {review}"}
+            "options": gate4_options(s) if args.gate == 4 else gate5_options(s) if args.gate == 5
+            else GATE_OPTIONS[args.gate], "review_file": str(review), "review_line": f"Full review: {review}"}
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────

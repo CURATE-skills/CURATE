@@ -121,14 +121,13 @@ def test_saving_twice_changes_nothing(make_run, capsys, tmp_path, which):
 def test_the_gate5_preview_says_what_happens_to_the_workflow(make_run, capsys, tmp_path):
     run = published_session(make_run, tmp_path, WORDCOUNT)
     preview = S.save_preview(state(run))
-    i = preview.index("Workflow in the catalog (Save workflow and Save both save its functions first):")
-    assert preview[i + 1] == "- `mapreduce-wordcount-v1` — new version 1 of `mapreduce-wordcount`, using the function versions above (uses.json)"
+    assert "Workflow: `mapreduce-wordcount-v1` → new version 1 of `mapreduce-wordcount`" in preview
     assert not (tmp_path / "catalog" / "workflows").exists()  # the preview writes nothing
 
 
 def test_a_session_without_a_published_version(make_run, capsys, tmp_path):
     run = finished(make_run, tmp_path, reused(), workflow_id=None)
-    assert plan(run, capsys)["workflow_line"] == "- no published version to store (Gate 4 approval publishes it)"
+    assert plan(run, capsys)["workflow_line"] == "Workflow: none to save: no published version to store (Gate 4 approval publishes it)"
     out = save(run, capsys, code=1)
     assert out["workflow"]["reason"] == f"no published version to store (Gate 4 approval publishes it). {NOTHING}"
 
@@ -140,7 +139,7 @@ def test_one_unverified_function_refuses_the_whole_workflow(make_run, capsys, tm
     run = published_session(make_run, tmp_path, WORDCOUNT, mga={"reduce": status})
     why = (f"step `reduce`: not verified (stub test: {status or 'not run'}). A workflow is saved only with all its "
            "functions; the verified functions can still be saved")
-    assert plan(run, capsys)["workflow_line"] == f"- `mapreduce-wordcount-v1` — **cannot be saved:** {why}"
+    assert plan(run, capsys)["workflow_line"] == f"Workflow: `mapreduce-wordcount-v1` → **cannot be saved:** {why}"
     out = save(run, capsys, code=1)
     assert [x["step"] for x in out["saved"]] == ["generate_text", "split", "map", "shuffle"]  # these are valid versions
     assert out["workflow"] == {"ok": False, "workflow_id": "mapreduce-wordcount-v1", "saved": False,
@@ -238,7 +237,7 @@ def test_the_same_version_from_another_project_is_already_there(make_run, capsys
     before = tree(tmp_path / "catalog")
     second = published_session(make_run, tmp_path, WORDCOUNT, project="other")
     p = plan(second, capsys)
-    assert p["workflow_line"].startswith(f"- `mapreduce-wordcount-v1` — already in the catalog (from {tmp_path / 'project'}, "
+    assert p["workflow_line"].startswith(f"Workflow: `mapreduce-wordcount-v1` → already in the catalog (from {tmp_path / 'project'}, "
                                          f"session {first.name}, saved ")
     out = save(second, capsys)
     assert out["workflow"]["already_there"] is True and tree(tmp_path / "catalog") == before
@@ -253,7 +252,7 @@ def test_the_same_version_number_with_other_content_is_refused_naming_the_projec
     why = (f"corvallis-winter-weather-v1 is already in the catalog (from {tmp_path / 'project'}, session {first.name}, "
            "saved ")
     line = plan(second, capsys)["workflow_line"]
-    assert line.startswith(f"- `corvallis-winter-weather-v1` — **cannot be saved:** {why}")
+    assert line.startswith(f"Workflow: `corvallis-winter-weather-v1` → **cannot be saved:** {why}")
     assert line.endswith(") with other content; a version is never overwritten")
     out = save(second, capsys, code=1)
     assert {x["step"] for x in out["saved"]} == {"download_ghcn_data", "compare_winter_variable", "plot_winter_comparison"}
@@ -299,7 +298,7 @@ def test_a_version_published_before_approved_json_is_not_stored(make_run, capsys
     vdir.chmod(0o755)
     (vdir / "approved.json").unlink()
     line = plan(run, capsys)["workflow_line"]
-    assert line == ("- `mapreduce-wordcount-v1` — **cannot be saved:** mapreduce-wordcount-v1 was published before versions "
+    assert line == ("Workflow: `mapreduce-wordcount-v1` → **cannot be saved:** mapreduce-wordcount-v1 was published before versions "
                     "carried approved.json; it cannot be stored without its code (the older layout still keeps it)")
     out = save(run, capsys, code=1)
     assert len(out["saved"]) == 5 and not (tmp_path / "catalog" / "workflows").exists()

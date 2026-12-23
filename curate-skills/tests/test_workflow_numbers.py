@@ -391,7 +391,7 @@ def test_a_number_another_project_holds_is_not_saved(make_run, capsys, tmp_path)
     run = published_session(make_run, tmp_path, WEATHER)  # published before reservations existed
     CS.Store(tmp_path / "catalog").reserve_workflow("corvallis-winter-weather", tmp_path / "demo", "x", lambda n: set())
     line = ok(V, ["plan", "--session", str(run)], capsys)["workflow_line"]
-    assert line.startswith("- `corvallis-winter-weather-v1` — **cannot be saved:** corvallis-winter-weather-v1 is reserved "
+    assert line.startswith("Workflow: `corvallis-winter-weather-v1` → **cannot be saved:** corvallis-winter-weather-v1 is reserved "
                            f"in the catalog by {(tmp_path / 'demo').resolve()} (session x, ")
 
 

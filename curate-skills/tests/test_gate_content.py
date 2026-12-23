@@ -103,10 +103,12 @@ def test_gate5_shows_the_run_summary_and_what_would_be_saved(make_run, capsys):
     out = show(run, 5, capsys)
     md = out["markdown"]
     assert md.startswith("## Run summary — weather") and "### What would be saved" in md
-    assert "- `download` — would be stored (keywords: download, download, the, station, csv.)" in md
-    assert "- `process` — skipped: not verified" in md and "- `plot` — skipped: reused from the catalog: not copied into the older layout" in md
-    assert "Workflow `weather`: no published version to store (Gate 4 approval publishes it)" in md
+    assert "Functions: 3 — 2 new, 1 skipped" in md and "- skipped: `process` (not verified (stub test: failed))" in md
+    assert "- `download` → new `download@v1` · keywords: download, requests" in md
+    assert "Workflow: none to save: no published version to store (Gate 4 approval publishes it)" in md
+    assert "The older catalog layout is still written beside this one until it is removed." in md
     assert out["header"] == "Gate 5" and out["question"] == "Save to the catalog?"
+    assert out["options"] == ["Save functions only", "Don't save"]  # no published version: no workflow to save
     assert not list((Path(json.loads((run / "state.json").read_text())["catalog_dir"])).rglob("*.json"))  # dry run
 
 
@@ -120,9 +122,14 @@ def test_show_saves_the_same_content_to_the_runs_review_folder(make_run, capsys,
         body, marker = out["markdown"].rsplit("\n\n", 1)
         text = review.read_text()
         assert text.startswith(body + "\n\n## Full details") and text.endswith(marker + "\n")
+    elif gate == 5:  # the detailed Gate 5: the same summary, then every step and text in full
+        summary = out["markdown"].split("### What would be saved")[0]
+        text = review.read_text()
+        assert text.startswith(summary) and "the save stops and shows a new plan" in text
+        assert text.endswith(out["marker"] + "\n")
     else:
         assert review.read_text().startswith(out["markdown"]) and out["review_file"] == str(review)
-    if gate not in (3, 4):
+    if gate not in (3, 4, 5):
         assert review.read_text() == out["markdown"] + "\n"
     assert out["review_line"] == f"Full review: {review}"
 
