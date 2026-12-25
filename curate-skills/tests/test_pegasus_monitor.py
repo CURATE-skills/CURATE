@@ -11,7 +11,6 @@ import pytest
 
 import runstate
 
-import catalog
 import catalog_save
 import deploy as D
 import hostcmd

@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_store
 import doctor
 import monitor as M

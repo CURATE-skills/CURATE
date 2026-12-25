@@ -93,8 +93,7 @@ def _check(spec: WorkflowSpec, image: str) -> tuple[list[str], list[str]]:
             problems.append(f"step {n.name} has no code; run curate-generate first")
         elif not PC.is_plain(n.code):
             problems.append(f"step {n.name} is not a plain main(inputs, outputs, params) function (the older "
-                            "FaaSr style): regenerate it, or migrate the catalog it came from "
-                            "(scripts/migrate_catalog.py)")
+                            "FaaSr style): regenerate it")
     return problems, warnings
 
 

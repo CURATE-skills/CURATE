@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_save
 import execution as X
 import ids
@@ -352,7 +351,7 @@ def test_gate5_of_a_standalone_execution_run_reports_and_saves_nothing(source_ru
     assert f"Run — `{ref}`" in md and "✓ workflow succeeded" in md and "deployment: `x-1`" in md
     assert "Nothing is saved to the catalog" in md and (d / "review" / "gate5.md").is_file()
     # the catalog refuses to save from it
-    code = catalog.main(["save-workflow", "--run", ref, "--dry-run"])
+    code = catalog_save.main(["plan", "--session", ref])
     assert code != 0 and "run" in capsys.readouterr().out
     ok(S, ["set-stage", "--run", ref, "--stage", "done"], capsys)
     assert ok(S, ["next", "--run", ref], capsys)["next_skill"] is None

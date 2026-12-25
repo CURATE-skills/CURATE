@@ -10,7 +10,7 @@ import yaml
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "curate_ir"))
-import catalog as C  # noqa: E402
+import catalog_store  # noqa: E402
 import ids  # noqa: E402
 import spec_cwl as SC  # noqa: E402
 from curate_models import WorkflowSpec  # noqa: E402
@@ -79,7 +79,7 @@ def test_the_published_workflow_is_valid_cwl(tmp_path):
     assert errors == [] and wf.identifier == "mapreduce-v1" and wf.version == "1"
 
 
-def test_next_versions_and_duplicates_from_project_and_catalog(tmp_path):
+def test_next_versions_and_duplicates_from_the_project(tmp_path):
     project = tmp_path / "p"
     d1 = draft(tmp_path / "r1")
     p1 = ids.plan_publish(d1, "mapreduce", project)
@@ -91,22 +91,15 @@ def test_next_versions_and_duplicates_from_project_and_catalog(tmp_path):
     changed.nodes[2].code += "\n# changed\n"
     d3 = draft(tmp_path / "r3", changed)
     assert ids.plan_publish(d3, "mapreduce", project)["duplicates"] == []
-    cat = C.Catalog(tmp_path / "cat")
-    C.save_workflow(cat, e2(), workflow_id="mapreduce-v7")
-    assert ids.plan_publish(d3, "mapreduce", project, catalog=cat)["workflow_id"] == "mapreduce-v8"
-    assert ids.plan_publish(d2, "mapreduce", project, catalog=cat)["duplicates"] == ["mapreduce-v1", "mapreduce-v7"]
 
 
 def test_name_status_against_the_global_catalog(tmp_path):
-    cat = C.Catalog(tmp_path / "cat")
-    assert ids.name_status("mapreduce-word-count", cat)["taken"] is False
-    C.save_workflow(cat, e2(), workflow_id="mapreduce-word-count-v1")
-    st = ids.name_status("mapreduce-word-count", cat)
-    assert st["taken"] and st["versions"] == [1]
-    legacy = C.WorkflowEntry(workflow_spec=e2().model_copy(update={"name": "Old Weather"}))
-    cat.save_workflow(legacy)
-    assert ids.name_status("old-weather", cat) == {"name": "old-weather", "taken": True, "versions": [1],
-                                                   "legacy_entries": [legacy.id]}  # v1 is held for it
+    store = catalog_store.Store(tmp_path / "cat")
+    assert ids.name_status("mapreduce-word-count", store=store) == {"name": "mapreduce-word-count", "taken": False,
+                                                                    "versions": []}
+    store.reserve_workflow("mapreduce-word-count", tmp_path / "other", "x", lambda n: set())
+    assert ids.name_status("mapreduce-word-count", store=store) == {"name": "mapreduce-word-count", "taken": True,
+                                                                    "versions": [1]}
 
 
 def test_bundle_manifest_and_deploys_check(tmp_path):
@@ -147,77 +140,6 @@ def test_set_name_checks_the_catalog_and_records_lineage(make_run, capsys):
     assert st["workflow_name"] == "fresh-name" and st["workflow_lineage"] is None  # the lineage was about another name
     code, out = call(S, ["set-name", "--session", str(run), "mapreduce-word-count"], capsys)
     assert code == 1 and out["needs_choice"]
-
-
-def test_old_uuid_entries_hold_the_first_numbers_so_nothing_is_renumbered(tmp_path):
-    """A name that exists only as old uuid catalog entries: each holds one of the lowest free numbers
-    (oldest first), a new version is numbered after them, and the migration (phase 8) gives each old
-    entry the number it holds. Numbers already published are never moved."""
-    import os
-    cat = C.Catalog(tmp_path / "cat")
-    older = C.WorkflowEntry(workflow_spec=e2().model_copy(update={"name": "Mapreduce Word Count"}))
-    newer = C.WorkflowEntry(workflow_spec=e2())
-    cat.save_workflow(older)
-    cat.save_workflow(newer)
-    os.utime(cat.wf_dir / f"{older.id}.json", (1, 1))  # saved earlier
-    cat = C.Catalog(tmp_path / "cat")
-    assert ids.reserved_numbers("mapreduce-word-count", set(), cat) == {1: older.id, 2: newer.id}
-    project = tmp_path / "p"
-    d = draft(tmp_path / "r1")
-    plan = ids.plan_publish(d, "mapreduce-word-count", project, catalog=cat)
-    assert plan["workflow_id"] == "mapreduce-word-count-v3"  # after the two old entries
-    assert plan["duplicates"] == []  # old entries are not offered as duplicates (no content hash)
-    ids.publish(d, "mapreduce-word-count", project, plan["version"], plan["draft_hash"])
-    # still the same numbers for the old entries once v3 exists
-    assert ids.reserved_numbers("mapreduce-word-count", {3}, cat) == {1: older.id, 2: newer.id}
-    # an old entry that turns up later (e.g. imported) takes a free number, never a published one
-    late = C.WorkflowEntry(workflow_spec=e2())
-    cat.save_workflow(late)
-    cat = C.Catalog(tmp_path / "cat")
-    held = ids.reserved_numbers("mapreduce-word-count", {3}, cat)
-    assert 3 not in held and sorted(held) == [1, 2, 4]
-
-
-def test_held_numbers_are_recorded_and_never_shift(tmp_path):
-    """The first time an old entry is seen, its held number is written to <catalog>/reservations.json;
-    afterwards it is read back from there, so changing the entry's file time (or removing it) moves
-    nothing."""
-    import os
-    cat = C.Catalog(tmp_path / "cat")
-    a = C.WorkflowEntry(workflow_spec=e2())
-    b = C.WorkflowEntry(workflow_spec=e2())
-    cat.save_workflow(a)
-    cat.save_workflow(b)
-    os.utime(cat.wf_dir / f"{a.id}.json", (1, 1))
-    os.utime(cat.wf_dir / f"{b.id}.json", (2, 2))
-    cat = C.Catalog(tmp_path / "cat")
-    first = ids.reserved_numbers("mapreduce-word-count", set(), cat)
-    assert first == {1: a.id, 2: b.id}
-    book = json.loads((tmp_path / "cat" / ids.RESERVATIONS).read_text())
-    assert book == {"mapreduce-word-count": {a.id: 1, b.id: 2}}
-    # b is now "older" than a by file time: the recorded numbers do not move
-    os.utime(cat.wf_dir / f"{b.id}.json", (0, 0))
-    assert ids.reserved_numbers("mapreduce-word-count", set(), C.Catalog(tmp_path / "cat")) == first
-    # a new version is numbered after the held ones and published
-    project = tmp_path / "p"
-    d = draft(tmp_path / "r1")
-    plan = ids.plan_publish(d, "mapreduce-word-count", project, catalog=C.Catalog(tmp_path / "cat"))
-    assert plan["workflow_id"] == "mapreduce-word-count-v3"
-    ids.publish(d, "mapreduce-word-count", project, 3, plan["draft_hash"])
-    # a removed old entry keeps its number held; one first seen now gets the next free number,
-    # whatever its file time, and the next version comes after it
-    (cat.wf_dir / f"{a.id}.json").unlink()
-    c = C.WorkflowEntry(workflow_spec=e2())
-    cat = C.Catalog(tmp_path / "cat")
-    cat.save_workflow(c)
-    os.utime(cat.wf_dir / f"{c.id}.json", (0, 0))
-    changed = e2()
-    changed.nodes[2].code += "\n# changed\n"
-    plan = ids.plan_publish(draft(tmp_path / "r2", changed), "mapreduce-word-count", project,
-                            catalog=C.Catalog(tmp_path / "cat"))
-    assert plan["workflow_id"] == "mapreduce-word-count-v5"
-    assert json.loads((tmp_path / "cat" / ids.RESERVATIONS).read_text()) == {
-        "mapreduce-word-count": {a.id: 1, b.id: 2, c.id: 4}}
 
 
 # ── workflows/.gitignore ──

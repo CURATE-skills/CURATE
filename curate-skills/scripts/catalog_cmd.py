@@ -34,7 +34,7 @@ Usage (prints JSON {"ok": ..., "lines": [...]}: print "lines" as they are; exit 
   catalog_cmd.py rebuild WORKFLOW-ID [--project-dir P] [--test-data DIR] --confirm ID [--continue-untested]
                                            test, then put the version into the project's workflows/
                                            (catalog_rebuild.py)
-Each takes --catalog-dir DIR, --config-catalog-dir VALUE and --session S (the folder order: catalog.py
+Each takes --catalog-dir DIR, --config-catalog-dir VALUE and --session S (the folder order: catalog_store.py
 resolve_catalog_dir). Read commands never create the folder or the lock file.
 """
 from __future__ import annotations

@@ -106,7 +106,7 @@ def test_gate5_shows_the_run_summary_and_what_would_be_saved(make_run, capsys):
     assert "Functions: 3 — 2 new, 1 skipped" in md and "- skipped: `process` (not verified (stub test: failed))" in md
     assert "- `download` → new `download@v1` · keywords: download, requests" in md
     assert "Workflow: none to save: no published version to store (Gate 4 approval publishes it)" in md
-    assert "The older catalog layout is still written beside this one until it is removed." in md
+    assert "older catalog layout" not in md and "older layout" not in md
     assert out["header"] == "Gate 5" and out["question"] == "Save to the catalog?"
     assert out["options"] == ["Save functions only", "Don't save"]  # no published version: no workflow to save
     assert not list((Path(json.loads((run / "state.json").read_text())["catalog_dir"])).rglob("*.json"))  # dry run

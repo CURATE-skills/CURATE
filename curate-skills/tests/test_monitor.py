@@ -324,7 +324,6 @@ def test_job_log_text_is_never_printed_or_saved(run, env, capsys):
 
 
 def test_runs_without_a_log_are_success_unconfirmed_and_need_the_users_acceptance(run, env, capsys):
-    import catalog
     import catalog_save
     world = World().finish_all()
     world.logs[world.runs["process"][1]["id"]] = None  # its job log is gone
@@ -345,10 +344,9 @@ def test_runs_without_a_log_are_success_unconfirmed_and_need_the_users_acceptanc
 
 
 def test_catalog_refuses_to_save_a_deployed_run_before_success(run, env, capsys):
-    import catalog
     import catalog_save
     assert "not been confirmed to work" in catalog_save.deployed_run_problem(state(run))
-    code = catalog.main(["save-workflow", "--session", str(run), "--catalog-dir", str(run / "cat")])
+    code = catalog_save.main(["save", "--session", str(run), "--plan", "anything"])
     assert code != 0 and "not been confirmed to work" in capsys.readouterr().out
 
 

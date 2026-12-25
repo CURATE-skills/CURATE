@@ -10,12 +10,11 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_save as V
 import catalog_store as CS
 import spec as S
 from conftest import call, ok
-from curate_models import CatalogEntry, FunctionSpec, IOSpec, WorkflowSpec
+from curate_models import FunctionSpec, IOSpec, WorkflowSpec
 from test_catalog_reuse import CODE, adapted, cat, finished, fn, reused
 from test_catalog_store import tree
 from test_catalog_workflow import WORDCOUNT, published_session
@@ -106,13 +105,6 @@ def gate5(run, capsys) -> dict:
 
 # ── 1. which steps need a description written ────────────────────────────────
 
-def old_entry(tmp_path, description="Download one station's daily data."):
-    """An entry of the older layout in the same folder, as the uuid origin of a step."""
-    c = catalog.Catalog(root(tmp_path))
-    c.init()
-    c.save_function(CatalogEntry(id=UUID, function_spec=fn("download_ghcn_station", description=description)))
-
-
 @pytest.mark.parametrize("node, why", [
     (adapted(), "adapted from a catalog function"),
     (adapted(catalog_id=UUID), "adapted from an entry of the older layout"),
@@ -154,18 +146,19 @@ def test_without_claudes_text_the_catalogs_then_the_origins_then_its_own(make_ru
     i = step(plan(run, capsys), "cut")
     assert (i["description"], i["description_from"], i["description_origin"]) == ("The split step.", "origin", "split@v1")
     assert '  - description: "The split step." (from split@v1)' in plan(run, capsys)["lines"]
-    # an entry of the older layout, readable
-    run = done(make_run, tmp_path / "c", adapted("cut", catalog_id=UUID, description="Sort the keys too."))
-    old_entry(tmp_path / "c")
-    i = step(plan(run, capsys), "cut")
-    assert (i["description"], i["description_origin"]) == ("Download one station's daily data.",
-                                                          "download_ghcn_station (older layout)")
-    # neither: its own, and the preview says it may be the change it was asked for
+    # an id of the older layout (its entry is not read, even if the file is there): its own, and the preview
+    # says it may be the change it was asked for
     run = done(make_run, tmp_path / "d", adapted("cut", catalog_id=UUID, description="Sort the keys too."))
+    old = root(tmp_path / "d") / "functions" / f"{UUID}.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text(json.dumps({"id": UUID, "function_spec": {"name": "download_ghcn_station",
+                                                             "description": "Download one station's daily data."}}))
+    before = old.read_bytes()
     i = step(plan(run, capsys), "cut")
     assert (i["description"], i["description_from"]) == ("Sort the keys too.", "note")
     assert '  - description: "Sort the keys too." (from this session; it may contain the change request)' in \
         plan(run, capsys)["lines"]
+    assert old.read_bytes() == before
 
 
 # ── adaptation notes ─────────────────────────────────────────────────────────
@@ -428,17 +421,6 @@ def test_the_options_are_what_can_be_saved(make_run, capsys, tmp_path, statuses,
     assert plan(run, capsys)["options"] == options and gate5(run, capsys)["options"] == options
 
 
-def test_the_older_layouts_refusal_is_one_line_and_does_not_stop_the_save(make_run, capsys, tmp_path, monkeypatch):
-    run = published_session(make_run, tmp_path, WORDCOUNT)
-    monkeypatch.setattr(catalog, "save_workflow", lambda *a, **k: {"ok": False, "workflow_id": WORDCOUNT,
-                                                                   "error": "an entry with this name is newer"})
-    md = "\n".join(S.save_preview(state(run)))
-    assert ("The older catalog layout is still written beside this one until it is removed; there the workflow "
-            "entry cannot be stored (an entry with this name is newer), which does not stop this save.") in md
-    assert "would be stored" not in md and S.gate5_options(state(run))[1] == "Save functions and workflow"
-    assert save(run, capsys, workflow=True)["workflow"]["saved"]
-
-
 # ── 6. compact, also with many functions ─────────────────────────────────────
 
 def test_twelve_functions_counts_first_and_folded(make_run, capsys, tmp_path):
@@ -481,13 +463,12 @@ def test_the_instructions():
     for text in ("`needs_description`", "1 to 3 sentences", "Describe what the function does now, as if it had been written this way from the start.",
                  '"Other" never saves anything by itself', "`catalog_save.py edit --session <session> --file <that file>`",
                  "never pass the text as an argument", "**Save functions only**", "**Save functions and workflow**",
-                 "What the older layout refuses never undoes or stops the save above: report it in one line",
                  "the user's edit in this session", "a description edited by hand in the catalog earlier: kept",
                  "`change_note`"):
         assert text in fin, text
     assert "Save both" not in fin
-    assert fin.index("First `catalog_save.py save --session <session> --plan <id>`") < \
-        fin.index("Then the older layout: `catalog.py save-functions --session")
+    assert "First `catalog_save.py save --session <session> --plan <id>`" in fin
+    assert "older layout:" not in fin and "catalog.py" not in fin.replace("catalog_save.py", "")
 
 
 def test_edit_runs_from_its_header(make_run, tmp_path):
@@ -496,3 +477,19 @@ def test_edit_runs_from_its_header(make_run, tmp_path):
                        input="keywords for cut: tally, Größe".encode(), capture_output=True)
     assert p.returncode == 0, p.stderr
     assert json.loads(p.stdout)["edited"] == ["cut"]
+
+
+def test_a_finished_session_with_an_old_uuid_origin_saves_and_leaves_the_old_file_alone(make_run, capsys, tmp_path):
+    """Step 13, commit 11b: an old session (its step adapted from an entry of the older layout) still plans and
+    saves; the step becomes a new function with its own description, marked as possibly the change request, and
+    the older layout's file is neither read nor changed."""
+    run = done(make_run, tmp_path / "d", adapted("cut", catalog_id=UUID, description="Sort the keys too."))
+    old = root(tmp_path / "d") / "functions" / f"{UUID}.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text('{"id": "%s", "function_spec": {"name": "download_ghcn_station"}}' % UUID)
+    before = old.read_bytes()
+    out = save(run, capsys)
+    assert [(x["name"], x["version"], x["created"]) for x in out["saved"]] == [("cut", 1, True)]
+    assert meta(tmp_path / "d", "cut", 1).get("derived_from") is None  # a uuid is not a name@version origin
+    assert spec_json(tmp_path / "d", "cut", 1)["description"] == "Sort the keys too."
+    assert old.read_bytes() == before

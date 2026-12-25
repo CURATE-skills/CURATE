@@ -25,8 +25,8 @@ and curate:content_hash to its workflow.yml and makes the folder read-only.
 
 The number plan_publish() gives is provisional: Gate 4 takes the real one under the catalog's lock
 and reserves it there (catalog_store.Store.reserve_workflow), after the project's version folders and
-the catalog's versions and reservations (`store`). The older catalog layout (`catalog`: its entries
-and reservations.json) is not used for numbering any more; those arguments go with that layout.
+the catalog's versions and reservations (`store`). Files of the older catalog layout (uuid entries,
+reservations.json) are not read.
 """
 from __future__ import annotations
 
@@ -310,61 +310,10 @@ def draft_content_hash(draft) -> str:
 
 # ── versions ─────────────────────────────────────────────────────────────────
 
-def legacy_entries(name: str, catalog) -> list:
-    """Catalog workflow entries saved before workflow IDs (uuid only) whose spec name slugs to
-    `name`, oldest first (by their file's modification time, then id)."""
-    if catalog is None:
-        return []
-    hits = [e for e in catalog.workflows.values()
-            if not getattr(e, "workflow_id", None) and slug(e.workflow_spec.name) == name]
-
-    def age(e):
-        f = Path(catalog.wf_dir) / f"{e.id}.json"
-        return (f.stat().st_mtime if f.is_file() else 0.0, e.id)
-    return sorted(hits, key=age)
-
-
-RESERVATIONS = "reservations.json"  # <catalog>/reservations.json: {name: {old entry id: version number}}
-
-
-def reserved_numbers(name: str, used, catalog) -> dict[int, str]:
-    """Version numbers held for the catalog's old uuid entries of this name, so that numbers are
-    never renumbered: the first time an old entry is seen it is given the lowest free number (old
-    entries first seen together: oldest first), and that number is recorded in
-    <catalog>/reservations.json and always read back from there; new versions are numbered after
-    the held ones, and the phase 8 migration makes the recorded numbers official. A recorded
-    number stays held even if its entry is removed, so it is never given to anything else.
-    {number: entry id}."""
-    if catalog is None:
-        return {}
-    path = Path(catalog.root) / RESERVATIONS
-    try:
-        book = json.loads(path.read_text()) if path.is_file() else {}
-    except (OSError, ValueError) as e:
-        raise IdError(f"{path} is unreadable ({e}); fix it before publishing (it holds version numbers)") from e
-    held = {int(v): k for k, v in (book.get(name) or {}).items()}
-    new = [e for e in legacy_entries(name, catalog) if e.id not in held.values()]
-    if new:
-        taken = set(used) | set(held)
-        n = 0
-        for e in new:
-            n += 1
-            while n in taken:
-                n += 1
-            held[n] = e.id
-            taken.add(n)
-        book[name] = {eid: v for v, eid in sorted(held.items())}
-        tmp = path.with_name(path.name + f".tmp-{secrets.token_hex(3)}")
-        tmp.write_text(json.dumps(book, indent=2, sort_keys=True) + "\n")
-        os.replace(tmp, path)
-    return dict(sorted(held.items()))
-
-
-def versions(name: str, project=None, catalog=None, store=None) -> dict[int, str | None]:
+def versions(name: str, project=None, store=None) -> dict[int, str | None]:
     """{version number: content hash or None} of a workflow name, from the project's published
-    folders and the new catalog's versions and reservations (`store`, a catalog_store.Store; a
-    reservation has no content hash). `catalog`, the older layout's Catalog, adds its entries and the
-    numbers its old uuid entries hold (reserved_numbers): no longer used by Gate 4."""
+    folders and the catalog's versions and reservations (`store`, a catalog_store.Store; a
+    reservation has no content hash)."""
     out: dict[int, str | None] = {}
     if project is not None:
         import yaml
@@ -374,36 +323,25 @@ def versions(name: str, project=None, catalog=None, store=None) -> dict[int, str
                 if m and m.group(1) == name and (d / "workflow.yml").is_file():
                     doc = yaml.safe_load((d / "workflow.yml").read_text()) or {}
                     out.setdefault(int(m.group(2)), doc.get("curate:content_hash"))
-    if catalog is not None:
-        for e in catalog.workflows.values():
-            if getattr(e, "workflow_id", None):
-                n, v = parse_workflow_id(e.workflow_id)
-                if n == name:
-                    out[v] = out.get(v) or getattr(e, "content_hash", None)
-        for v in reserved_numbers(name, set(out), catalog):
-            out.setdefault(v, None)
     if store is not None:
         for v, h in store.taken_numbers(name).items():
             out[v] = out.get(v) or h
     return out
 
 
-def name_status(name: str, catalog=None, store=None) -> dict:
-    """Asked at the sketch: is this name taken in the global catalog (a version or reservation in the
-    new layout, `store`; with the older layout's `catalog`, an ID'd entry or an older entry whose spec
-    has a name with the same slug)?"""
+def name_status(name: str, store=None) -> dict:
+    """Asked at the sketch: is this name taken in the global catalog (a version or reservation, `store`)?"""
     check_name(name)
-    vs = versions(name, catalog=catalog, store=store)
-    legacy = [e.id for e in legacy_entries(name, catalog)]
-    return {"name": name, "taken": bool(vs or legacy), "versions": sorted(vs), "legacy_entries": legacy}
+    vs = versions(name, store=store)
+    return {"name": name, "taken": bool(vs), "versions": sorted(vs)}
 
 
-def plan_publish(draft, name: str, project, catalog=None, store=None) -> dict:
+def plan_publish(draft, name: str, project, store=None) -> dict:
     """What publish() would do, without writing: {"workflow_id", "version", "content_hash",
     "draft_hash", "duplicates": [workflow IDs with the same content hash]}. The version is provisional
     when another project can take it first (Gate 4 reserves the real one)."""
     check_name(name)
-    vs = versions(name, project, catalog, store)
+    vs = versions(name, project, store)
     version = max(vs, default=0) + 1
     ch = draft_content_hash(draft)
     dups = sorted((workflow_id(name, v) for v, h in vs.items() if h == ch), key=lambda w: parse_workflow_id(w)[1])

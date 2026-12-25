@@ -3,12 +3,11 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_store
 import spec as S
 from conftest import call, ok
 from runstate import spec_hash
-from curate_models import CatalogEntry, FunctionSpec, IOSpec, WorkflowSpec
+from curate_models import FunctionSpec, IOSpec, WorkflowSpec
 
 
 def state(run):

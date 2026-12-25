@@ -52,10 +52,9 @@ reservation of the name here and the project's own version folders (reserve_work
 reservation, so two projects never publish the same workflow ID. The reservation stays while the version
 exists only in its project (that ID is in use); saving the version here replaces it. A session releases
 only its own reservation whose version it never published. Numbers can have gaps; none is used twice.
-The older layout's reservations.json and workflow entries are not read for numbering.
 
-Used by Gate 5 (catalog_save.py, catalog_workflow.py) and the reuse stage (catalog_reuse.py). catalog.py
-still writes and reads the older layout for its own commands, until it is removed.
+Used by Gate 5 (catalog_save.py, catalog_workflow.py), the reuse stage (catalog_reuse.py) and the catalog
+commands (catalog_cmd.py).
 Standard library only.
 """
 from __future__ import annotations
@@ -161,7 +160,7 @@ def check_name(name: str) -> str:
 
 
 def old_entries(root) -> dict:
-    """How many entries of the older layout are in the folder, as catalog.py would find them:
+    """How many entries of the older layout are in the folder, as the older catalog code found them:
     {"functions", "workflows", "versions", "reservations" (0 or 1), "total"}."""
     root = Path(root)
     n = {"functions": sum(p.is_file() for p in root.glob("functions/*.json")),

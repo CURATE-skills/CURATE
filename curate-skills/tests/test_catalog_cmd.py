@@ -452,13 +452,12 @@ def test_init_creates_an_empty_catalog(tmp_path, capsys):
 
 # ── the skill ────────────────────────────────────────────────────────────────
 
-def test_the_old_commands_are_gone_from_catalog_py(capsys):
-    import catalog
-    for cmd in ("where", "init", "list", "search", "search-nodes", "get", "increment-usage", "import", "export"):
-        with pytest.raises(SystemExit):
-            catalog.main([cmd])
-    capsys.readouterr()
-    assert not hasattr(catalog, "import_entries") and not hasattr(catalog.Catalog, "search")
+def test_the_older_catalog_code_is_gone():
+    scripts = PLUGIN / "scripts"
+    assert not (scripts / "catalog.py").exists() and not (scripts / "migrate_catalog.py").exists()
+    assert not (PLUGIN / "migrations").exists()
+    for p in scripts.glob("*.py"):
+        assert not re.search(r"^\s*(import catalog\b(?!_)|from catalog import|import migrate_catalog)", p.read_text(), re.M), p
 
 
 def test_curate_catalog_skill_commands_run_as_documented(saved, tmp_path):

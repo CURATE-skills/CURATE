@@ -4,8 +4,8 @@
 # ///
 """Gate 5: save a session's functions, and its workflow, to the new catalog (catalog_store.py; step 13).
 
-The layout reuse reads (catalog_reuse.py). `catalog.py save-functions` and `save-workflow` still write the
-older layout beside it, for the older catalog commands, until that layout is removed.
+The layout reuse reads (catalog_reuse.py). Files of the older layout (functions/<uuid>.json) are never read,
+changed or deleted.
 
 Usage (prints JSON {"ok": ...}; exit 0 ok, 1 needs attention, 2 bad input):
   catalog_save.py plan --session S             what a save would do; writes nothing
@@ -52,7 +52,7 @@ In the session's state.json:
 
 The description a save writes (plan item "description_from"): the user's edit; else one edited by hand in
 the catalog is kept; else, for a step adapted or changed from an existing function (its origin: a catalog
-version, an entry of the older layout, or this session's earlier code), what Claude wrote, the catalog's
+version, an id of the older layout (whose entry is not read), or this session's earlier code), what Claude wrote, the catalog's
 current one, its origin's, and only then its own (it may still be the change it was asked for); for any
 other step its own. An adapted step's adaptation note (state "adaptation_notes") is kept with the new
 version as meta.json "change_note".
@@ -68,7 +68,6 @@ import re
 import sys
 from pathlib import Path
 
-import catalog
 import catalog_reuse
 import catalog_store
 import catalog_search
@@ -232,25 +231,20 @@ SOURCES = {"user": "edited by you", "claude": "written by Claude", "catalog": "k
            "session": "from this session", "note": "from this session; it may contain the change request"}
 
 
-def _origin(store: Store, node: FunctionSpec, old: dict) -> dict | None:
+def _origin(store: Store, node: FunctionSpec) -> dict | None:
     """Where a step adapted or changed from an existing function came from: {"label", "description",
     "function"} (the description and function None if they cannot be read). None for one that was not
-    (new, or the user's own model). `old`: the older layout's entries, read once per plan."""
+    (new, or the user's own model). An id of the older layout (a uuid) still makes the step adapted, but its
+    entry is not read: with no description from Claude, the step keeps its own, marked as possibly holding
+    the change request."""
     cid = node.catalog_id
     parsed = catalog_reuse.parse(cid)
     if parsed and parsed[1]:
         was = _stored(store, parsed)
         return {"label": cid, "description": (was or {}).get("description"), "function": was}
-    if cid:  # an entry of the older layout, if that is still in the folder
-        if "entries" not in old:
-            try:
-                old["entries"] = catalog.Catalog(store.root).functions
-            except OSError:
-                old["entries"] = {}
-        entry = old["entries"].get(cid)
-        spec = entry.function_spec if entry else None
-        return {"label": f"{spec.name if spec else cid} (older layout)", "description": spec.description if spec else None,
-                "function": spec.model_dump() if spec else None}
+    if cid:  # an id of the older layout: the entry is not read
+        return {"label": f"{cid} (older catalog layout, not read)", "description": None, "function": None,
+                "brief": "a function in the older catalog layout, which is no longer read"}  # the preview; gate5.md keeps the id
     if node.origin_kind == "cache" and node.source == "adapt":
         return {"label": "this session's earlier code", "description": None, "function": None}
     return None
@@ -295,7 +289,7 @@ def _labels(before: dict | None, after: dict) -> dict:
             "after": {k: after.get(k) for k in keep}}
 
 
-def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, str], old: dict) -> dict:
+def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, str]) -> dict:
     item = {"step": node.name, "name": node.name, "status": "skip", "version": None, "reason": None,
             "keywords": None, "keywords_from": None, "changes_labels": False, "needs_keywords": False, "seen": None,
             "labels": None, "description_from": None, "description_origin": None, "description_unused": None,
@@ -353,7 +347,7 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
     taken[name] = node.name
 
     f = node.model_copy(update={"name": name})
-    origin = _origin(store, node, old)
+    origin = _origin(store, node)
     entry_words, by = answers.get("keywords"), answers.get("by")
     try:
         item["seen"] = store.seen(name)
@@ -377,8 +371,9 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
         if origin and not (item["reason"] or "").startswith(("adapted from", "from " + str(node.catalog_id))):
             changed = _differences(origin["function"], f)
             how = "adapted from" if node.source == "adapt" else "from"
-            item["reason"] = "; ".join(x for x in (item["reason"], f"{how} {origin['label']}"
-                                                   + (f"; changed: {changed}" if changed else "")) if x)
+            item["reason"], item["reason_brief"] = ("; ".join(x for x in (item["reason"], f"{how} {origin[key]}"
+                                                     + (f"; changed: {changed}" if changed else "")) if x)
+                                                     for key in ("label", "brief" if "brief" in origin else "label"))
         item["status"] = "reuse" if same else "save"
         item["version"] = same or max(have, default=0) + 1
         if entry_words and (by == "user" or not has_words):
@@ -504,10 +499,10 @@ def _project_of(state: dict):
 
 def make_plan(state: dict) -> dict:
     """What a save would do now, from the session's state and its catalog. Writes nothing."""
-    store, taken, old = _store(state), {}, {}
+    store, taken = _store(state), {}
     store.check_format()
     nodes = _nodes(state)
-    steps = [_plan_step(store, n, state, taken, old) for n in nodes]
+    steps = [_plan_step(store, n, state, taken) for n in nodes]
     workflow = _plan_workflow(store, state, steps)
     stale = _stale(state, nodes)
     text = json.dumps([str(store.root), state.get("workflow_id"), steps, workflow, stale], sort_keys=True)
@@ -574,6 +569,7 @@ def _keyword_lines(i: dict) -> list[str]:
 
 def _step_lines(i: dict, detailed: bool) -> list[str]:
     at = f"`{i['name']}@v{i['version']}`"
+    reason = i["reason"] if detailed else i.get("reason_brief") or i["reason"]
     if i["name"] != i["step"]:
         at += f" (the step stays `{i['step']}`)"
     head = f"- `{i['step']}` → "
@@ -584,9 +580,9 @@ def _step_lines(i: dict, detailed: bool) -> list[str]:
     elif i["version"] == 1:
         words = ", ".join((i["labels"] or {}).get("after", {}).get("keywords") or []) or "none"
         made = " (made from its name and packages: none were proposed)" if i["keywords_from"] == "fallback" else ""
-        head += f"new {at}" + (f" ({i['reason']})" if i["reason"] else "") + f" · keywords: {words}{made}"
+        head += f"new {at}" + (f" ({reason})" if reason else "") + f" · keywords: {words}{made}"
     else:
-        head += f"new version {at} ({i['reason']})"
+        head += f"new version {at} ({reason})"
     out = [head]
     sub = _description_lines(i, detailed) + _keyword_lines(i)
     after, before = (i["labels"] or {}).get("after") or {}, (i["labels"] or {}).get("before")

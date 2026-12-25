@@ -139,7 +139,7 @@ def test_the_tests_field_is_never_run(tmp_path, monkeypatch):
     assert not marker.exists()
     scripts = Path(__file__).parents[1] / "scripts"
     readers = [p.name for p in scripts.glob("*.py") if '"tests"' in p.read_text() or ".tests" in p.read_text()]
-    assert sorted(readers) == ["curate_models.py", "runstate.py", "spec.py"]  # excluded from hashes and views only
+    assert sorted(readers) == ["runstate.py", "spec.py"]  # excluded from hashes and views only
 
 
 def earlier_run(project, rid, labels, registered=True):

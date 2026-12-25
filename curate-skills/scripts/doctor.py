@@ -216,7 +216,7 @@ def check_loaded_once(r: Report, plugin_root: str | None, claude_dir: Path, proj
 
 
 def resolve_catalog(flag, env, config) -> tuple[Path, str]:
-    """As catalog.py (without a run): --catalog-dir > CURATE_CATALOG_DIR > plugin setting > default."""
+    """As catalog_store.resolve_catalog_dir (without a run): --catalog-dir > CURATE_CATALOG_DIR > plugin setting > default."""
     import settings
     for value, source in ((flag, "--catalog-dir"), (env.get("CURATE_CATALOG_DIR"), "CURATE_CATALOG_DIR"),
                           (settings.plugin_value(config, "catalog_dir"), "plugin setting")):

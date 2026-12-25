@@ -61,7 +61,6 @@ from typing import Optional
 from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "curate_ir"))
-import catalog as catalog_mod
 import catalog_reuse
 import function_hash
 import catalog_store
@@ -1526,7 +1525,7 @@ def publish_version(s: dict, session: Path, on_duplicate: Optional[str]) -> dict
         taken = _name_taken(name, s, session)
         if taken["taken"] and _lineage_name(s.get("workflow_lineage"), s) != name:
             raise InputError(f"the workflow name {name!r} is already used (versions "
-                             f"{taken['versions'] or taken['project_versions'] or taken['legacy_entries']}) and this "
+                             f"{taken['versions'] or taken['project_versions']}) and this "
                              "run is not a new version of it: ask the user for another name, or whether this is a "
                              f"new version of {name}, and record it with spec.py set-name")
     store, project = _gate4_store(s), _project(s, session)
@@ -3308,26 +3307,6 @@ def bundle_files(bundle_dir) -> list[str]:
     return [f"- `{p.relative_to(root).as_posix()}` ({p.stat().st_size:,} bytes)" for p in files]
 
 
-OLDER_LAYOUT = "The older catalog layout is still written beside this one until it is removed"
-
-
-def _older_layout_line(s: dict) -> str:
-    """The older layout in one line (catalog.py's own dry runs; nothing is written). What it refuses never
-    stops the save to the new layout."""
-    try:
-        C = catalog_mod
-        spec = spec_of(s.get("spec"))
-        cat = C.Catalog(Path(s["catalog_dir"]).expanduser())
-        C.save_functions(cat, spec, s, only_verified=True, dry_run=True)
-        wf = C.save_workflow(cat, spec, dry_run=True, workflow_id=s.get("workflow_id"),
-                             content_hash=s.get("workflow_content_hash"))
-    except Exception as e:  # noqa: BLE001 — informational
-        return f"{OLDER_LAYOUT}; its preview could not run ({type(e).__name__}: {e}), which does not stop this save."
-    if wf.get("workflow_id") and not wf.get("ok") and not wf.get("already_in_catalog"):
-        return f"{OLDER_LAYOUT}; there the workflow entry cannot be stored ({wf.get('error')}), which does not stop this save."
-    return OLDER_LAYOUT + "."
-
-
 def save_preview(s: dict, detailed: bool = False) -> list[str]:
     """Gate 5: what saving would store (catalog_save.py's plan; nothing is written). `detailed`: the review
     file's form, with every step on its own line and every text in full."""
@@ -3337,7 +3316,6 @@ def save_preview(s: dict, detailed: bool = False) -> list[str]:
         out += [*catalog_save.preview_lines(s, detailed)]
     except Exception as e:  # noqa: BLE001 — informational; catalog_save.py plan gives the error itself
         out += ["", f"Functions in the catalog: could not preview ({type(e).__name__}: {e})"]
-    out += ["", _older_layout_line(s)]
     try:
         import catalog_save
         blocked = catalog_save.deployed_run_problem(s)

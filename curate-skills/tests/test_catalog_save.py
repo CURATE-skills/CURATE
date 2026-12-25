@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_save as V
 import catalog_search
 import catalog_reuse as R
@@ -15,7 +14,7 @@ import catalog_store as CS
 import function_hash as H
 import spec as S
 from conftest import call, ok
-from curate_models import CatalogEntry, FunctionSpec, IOSpec, WorkflowSpec
+from curate_models import FunctionSpec, IOSpec, WorkflowSpec
 from test_catalog_store import tree
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -392,7 +391,7 @@ def test_a_folder_with_only_the_older_layout(session, capsys):
     now = tree(root)
     assert {k: now.get(k) for k in old} == old and json.loads((root / CS.MARKER).read_text())["format"] == 2
     assert store(run).function_names() == ["split"]  # the older `split` is not the one in the way
-    assert len(catalog.Catalog(root).functions) == 5
+    assert sorted(p.name for p in (root / "functions").glob("*.json")) == sorted(p.name for p in (E2 / "functions").glob("*.json"))
 
 
 def test_the_sessions_folder_is_used_whatever_is_set_now(session, capsys, monkeypatch, tmp_path):
@@ -400,19 +399,6 @@ def test_the_sessions_folder_is_used_whatever_is_set_now(session, capsys, monkey
     monkeypatch.setenv("CURATE_CATALOG_DIR", str(tmp_path / "elsewhere"))
     assert plan(run, capsys)["catalog_dir"] == state(run)["catalog_dir"] == save(run, capsys)["catalog_dir"]
     assert not (tmp_path / "elsewhere").exists()
-
-
-def test_the_older_save_is_as_before(session, capsys):
-    """Before or after the new one, it stores the same entries."""
-    def entries(run):
-        ok(catalog, ["save-functions", "--session", str(run), "--only-verified"], capsys)
-        got = [e.model_dump(exclude={"id"}) for e in catalog.Catalog(store(run).root).functions.values()]
-        shutil.rmtree(store(run).root)
-        return got
-    run = session(fn())
-    alone = entries(run)
-    save(run, capsys)
-    assert entries(run) == alone and [CatalogEntry(**e).function_spec.name for e in alone] == ["split"]
 
 
 # ── failures ─────────────────────────────────────────────────────────────────
@@ -531,7 +517,7 @@ def test_a_newer_catalog(session, capsys):
         code, out = call(V, [argv[0], "--session", str(run), *argv[1:]], capsys)
         assert code == 2 and "format 3" in out["error"]
     md = ok(S, ["show", "--session", str(run), "--gate", "5"], capsys)["markdown"]
-    assert "Functions in the catalog: could not preview" in md and "The older catalog layout is still written" in md
+    assert "Functions in the catalog: could not preview" in md and "older catalog layout" not in md
 
 
 def test_what_the_older_save_refuses_is_refused(session, capsys):

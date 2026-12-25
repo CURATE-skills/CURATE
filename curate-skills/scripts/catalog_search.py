@@ -17,7 +17,7 @@ extension are left out: daily_{rank}.csv is "daily".
 
 A function is a hit only if it has at least one word of the query. The score does not say that:
 BM25Plus gives every function a positive score for a word that any of them has (the same extra for
-each, so the order is right). It is used because BM25Okapi, in catalog.py, gives a word found in half
+each, so the order is right). It is used because BM25Okapi (the older catalog code's) gives a word found in half
 of the functions or more a weight of zero or less in a catalog of one or two, so nothing is found there.
 Scores order the results of one query; they do not compare between queries or catalogs.
 

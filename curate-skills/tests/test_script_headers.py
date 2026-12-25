@@ -125,7 +125,7 @@ def test_the_probe_sees_only_the_header(tmp_path):
 
 def test_runnable_scripts_are_found():
     names = {p.name for p in RUNNABLE}
-    assert {"emit.py", "spec.py", "catalog.py", "deploy.py", "pegasus_deploy.py", "monitor.py", "doctor.py",
+    assert {"emit.py", "spec.py", "catalog_cmd.py", "deploy.py", "pegasus_deploy.py", "monitor.py", "doctor.py",
             "cwl_faasr.py", "cwl_pegasus.py", "validate.py"} <= names
 
 

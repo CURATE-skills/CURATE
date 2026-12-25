@@ -14,7 +14,7 @@ import pytest
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
-import catalog  # noqa: E402
+import e2seed  # noqa: E402
 import catalog_store as CS  # noqa: E402
 import function_hash as H  # noqa: E402
 import scratch  # noqa: E402
@@ -538,14 +538,11 @@ def test_beside_the_older_layout(tmp_path):
     want = {"functions": 5, "workflows": 1, "versions": 1, "reservations": 1, "total": 8}
     store = CS.Store(root)
     assert CS.old_entries(root) == want and store.function_names() == []
-    cat = catalog.Catalog(root)
-    for e in cat.functions.values():
-        assert store.save_function(e.function_spec)["created"]
+    for f in e2seed.nodes():
+        assert store.save_function(f)["created"]
     assert store.function_names() == ["generate_text", "map", "reduce", "shuffle", "split"]
     new = tree(root)
     assert {k: new.get(k) for k in old} == old and CS.old_entries(root) == want
-    again = catalog.Catalog(root)  # and the older code still reads only its own files
-    assert (again.functions, again.workflows) == (cat.functions, cat.workflows)
     assert CS.old_entries(tmp_path / "none")["total"] == 0
 
 

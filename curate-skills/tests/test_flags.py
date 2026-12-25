@@ -1,6 +1,6 @@
 """The command-line flags (step 5): a /curate session is `--session`, a run (an execution) is `--run`.
 
-- spec.py, scratch.py, emit.py, stubtest.py and catalog.py take `--session <id or folder>`; `--run`, the
+- spec.py, scratch.py, emit.py, stubtest.py and catalog_save.py take `--session <id or folder>`; `--run`, the
   old name, still works (hidden, except in spec.py, where it names a run's own stages).
 - deploy.py, pegasus_deploy.py and monitor.py take `--run <workflow-id>/<run-id>` (a run id, or its
   folder). Given a session, they use its current run and say so in one line (stderr).
@@ -28,7 +28,7 @@ def _help(script: str, *argv: str) -> str:
 
 
 @pytest.mark.parametrize("script,argv", [("scratch", ["build"]), ("emit", ["bundle"]), ("stubtest", ["run"]),
-                                         ("catalog", ["save-workflow"])])
+                                         ("catalog_save", ["plan"])])
 def test_session_scripts_show_session_and_hide_the_old_run(script, argv):
     h = _help(script, *argv)
     assert "--session SESSION" in h and "--run" not in h

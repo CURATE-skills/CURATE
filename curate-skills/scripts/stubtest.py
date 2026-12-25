@@ -25,8 +25,8 @@ A missing input: in strict mode, a file some upstream step writes is an error (a
 an external input (no step writes it) is created EMPTY with a warning and listed in
 "empty_external_inputs" (Gate 3 shows it). Parity mode creates every missing input empty.
 
-A function that is not plain fails, in both modes (older FaaSr-style catalog code is migrated
-with migrate_catalog.py, or regenerated: reuse turns it into an adapt seed).
+A function that is not plain fails, in both modes (older FaaSr-style code is regenerated: reuse turns it
+into an adapt seed).
 
 Modes (default: the run's pinned state.stubtest_mode):
   strict  every rank 1..N; the node's deps.txt installed into an isolated uv env;

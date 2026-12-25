@@ -192,8 +192,7 @@ def test_unranked_reader_gets_a_list(tmp_path):
 def test_a_step_that_is_not_plain_is_refused():
     old = "def a(folder, output1):\n    faasr_put_file(local_file='x', remote_folder=folder, remote_file=output1)\n"
     assert refused(spec_of([node("a", old, outputs=["o.txt"])])) == [
-        "step a is not a plain main(inputs, outputs, params) function (the older FaaSr style): regenerate it, "
-        "or migrate the catalog it came from (scripts/migrate_catalog.py)"]
+        "step a is not a plain main(inputs, outputs, params) function (the older FaaSr style): regenerate it"]
 
 
 def test_n_to_m_handoff_refused():

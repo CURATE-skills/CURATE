@@ -171,7 +171,7 @@ def test_a_faasr_style_step_is_refused(tmp_path):
         built(tmp_path, spec)
     assert e.value.problems == [
         "step split is not a plain main(inputs, outputs, params) function (the older FaaSr style): "
-        "regenerate it, or migrate the catalog it came from (scripts/migrate_catalog.py)"]
+        "regenerate it"]
 
 
 def test_faasr_py_accepts_the_two_file_function_git_repo(tmp_path):

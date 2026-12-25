@@ -9,7 +9,6 @@ Imported by the other scripts (no CLI). Each importing script declares
 from __future__ import annotations
 
 import sys
-import uuid
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_serializer
@@ -158,29 +157,3 @@ class WorkflowSpec(BaseModel):
                 if d.get(k) is None:
                     d.pop(k, None)
         return d
-
-
-# Run-state / provenance fields that describe how a particular run sourced a
-# function. Always re-derived on reuse, so they are excluded from catalog and
-# workflow entries on disk.
-CATALOG_EXCLUDED_SPEC_FIELDS = {"tests", "origin_kind", "origin_name", "catalog_id"}
-
-
-class CatalogEntry(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    function_spec: FunctionSpec
-    keywords: list[str] = Field(default_factory=list)
-    provenance: str = ""  # e.g. "workflow:<name>"
-    usage_count: int = 0
-
-
-class WorkflowEntry(BaseModel):
-    """A stored, reusable complete workflow (analogous to CatalogEntry)."""
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))  # kept as an alias of workflow_id
-    workflow_spec: WorkflowSpec
-    workflow_id: Optional[str] = None  # <name>-v<N>; entries saved before IDs have none
-    version: Optional[int] = None
-    content_hash: Optional[str] = None  # spec_cwl.content_hash: only detects duplicates
-    keywords: list[str] = Field(default_factory=list)
-    provenance: str = ""  # e.g. "user request"
-    usage_count: int = 0

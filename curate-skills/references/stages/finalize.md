@@ -2,11 +2,10 @@
 
 The local stand-in for CURATE's post-run Workflow Deployment Agent (the original's Gate 5
 `save [functions|workflow|both]`, `orchestrator.py` 173-226 `_do_save`). v1 and v2 do not deploy.
-`spec.py …`, `catalog.py …`, `catalog_save.py …` are the script shorthand.
+`spec.py …` and `catalog_save.py …` are the script shorthand.
 
-The catalog has two layouts for now. `catalog_save.py` writes the verified functions, and the workflow,
-to the new one, which reuse reads; `catalog.py` still writes the older one beside it, for the older
-catalog commands. A save does both.
+`catalog_save.py` writes the verified functions, and the workflow, to the catalog, which reuse reads.
+Files of the older catalog layout in the same folder are never read, changed or deleted.
 
 In the new layout a workflow version holds no code: its `uses.json` names the function version each step
 was saved as (with its code and interface hashes), and its `approved.json` is the project's without the
@@ -24,7 +23,7 @@ a description written to the catalog, chosen in this order:
 1. the user's edit in this session (Gate 5, "Other");
 2. a description edited by hand in the catalog earlier: kept;
 3. for a step adapted or changed from an existing function (adapted from a catalog function, from an
-   entry of the older layout, or from this session's earlier code; or reused and changed): what Claude
+   id of the older layout (its entry is not read), or from this session's earlier code; or reused and changed): what Claude
    wrote at step 1, else the catalog's current description, else its origin's; only if there is none,
    the session's, which the preview says may still contain the change it was asked for;
 4. for any other step: its description in the session.
@@ -76,12 +75,12 @@ counts. (A run from before step images has a single "Image:" line: copy that one
    correctness is not judged) and **what would be saved**: the catalog folder, `Plan <id>`, how many
    functions are new, new versions, already there, linked, skipped; each function that writes something
    (with what changed, its keywords and description, and where that description comes from); the steps
-   linked unchanged and the skipped ones on one line each; edits that no longer apply; the workflow; one
-   line about the older layout. Descriptions are shortened there; the review file has them in full. Then
+   linked unchanged and the skipped ones on one line each; edits that no longer apply; the workflow.
+   Descriptions are shortened there; the review file has them in full. Then
    print its `review_line` (`Full review: <path>`) on its own
    line. **Print the content first, then ask; never ask before printing it.** (If the preview says
-   it could not run, use `catalog.py save-functions --session <session> --only-verified --dry-run` and
-   `catalog.py save-workflow --session <session> --dry-run` and tell the user the same things.)
+   it could not run, use `catalog_save.py plan --session <session>` and tell the user what its `error`
+   says.)
 2. **Unconfirmed match.** If `monitor.py status --run <run>` shows `result` `success_unconfirmed`
    and `accepted` is empty, ask first, with AskUserQuestion — question "Some Actions runs were
    matched to this invocation by time only. Accept them as this run's?", header "Gate 5", options
@@ -112,18 +111,13 @@ counts. (A run from before step images has a single "Image:" line: copy that one
    print step 1's content again and ask again. For any other problem tell the user what its `saved`,
    `failed`, `not_tried` and `workflow` (`reason`) say; once the cause is gone the same steps can be run
    again (what was saved is kept).
-   Then the older layout: `catalog.py save-functions --session <session> --only-verified`, and for
-   **Save functions and workflow** also `catalog.py save-workflow --session <session>`. Only verified
-   functions are saved: stub test `passed`, or `reused`. The workflow is saved as exactly the version
-   Gate 4 published (`workflow_id`); a version already there is not stored twice (`already_in_catalog`).
-   What the older layout refuses never undoes or stops the save above: report it in one line.
-6. **Report** the ids stored and anything skipped, from both layouts (the new one's functions as
-   `<name>@v<N>`, its workflow as the workflow ID, saved or already there), then
+   Only verified functions are saved: stub test `passed`, or `reused`. The workflow is saved as exactly
+   the version Gate 4 published (`workflow_id`); a version already there is not stored twice.
+6. **Report** what was stored and anything skipped (functions as `<name>@v<N>`, the workflow as its
+   workflow ID, saved or already there), then
    `spec.py set-stage --session <session> --stage done`. For a Pegasus run, include the images block
    verbatim (above). Mention that later runs using the same catalog folder can reuse these functions.
 
-Entry metadata (from the original `_do_save`): the function spec (run-only fields dropped);
-keywords = the name split on `_` plus the first five words of the description; provenance
-`workflow:<workflow name>`; usage count 0. A workflow entry is upserted by name. That is the older
-layout; in the new one a function has the keywords of step 1 (its name and packages if none were
-written) and records the workflow version it came from.
+Function metadata: the keywords of step 1 (its name and packages if none were written) and the workflow
+version it came from (the original `_do_save` used the name split on `_` plus the first five words of the
+description).

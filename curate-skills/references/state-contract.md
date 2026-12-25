@@ -4,7 +4,7 @@ Two kinds of state, two words:
 
 - A **session** is one `/curate` session, from the sketch to Gate 5:
   `<project>/.curate/sessions/<session-id>/` (its `state.json`, `draft/`, `history/`, `review/`,
-  `work/`). Session commands (`spec.py`, `scratch.py`, `emit.py`, `stubtest.py`, `catalog.py`,
+  `work/`). Session commands (`spec.py`, `scratch.py`, `emit.py`, `stubtest.py`,
   `catalog_save.py`) take `--session <id or folder>`; `--run` is the old name, still accepted.
 - The **catalog** (`catalog_dir`) holds `functions/<name>/v<N>/`, `workflows/<name>/v<N>/` and
   `workflows/<name>/reserved/v<N>/`, `imports/` (import records), `tested/<name>@v<N>.json` (stub-test

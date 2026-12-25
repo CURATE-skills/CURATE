@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_reuse as R
 import catalog_save as V
 import catalog_store as CS
@@ -60,10 +59,29 @@ def test_a_folder_with_only_old_files_has_no_reusable_functions(make_run, capsys
                                    "and 1 workflow). This version of CURATE does not read them: reuse finds nothing "
                                    "here, and they are not listed. They are left as they are.")
     # a decision naming an old entry: the step is new, with a note; the old files are not touched
-    old_id = next(iter(catalog.Catalog(tmp_path / "catalog").functions))
+    old_id = sorted(p.stem for p in (tmp_path / "catalog" / "functions").glob("*.json"))[0]
     out = apply(run, capsys, [{"node": "map", "decision": "reuse", "catalog_id": old_id}])
     assert out["candidates"][0]["source"] == "new"
     assert any("not a catalog function name@version (an entry of the older catalog layout" in n for n in out["notes"])
+    assert tree(tmp_path / "catalog") == before and state(run)["catalog_sources"] == {}
+
+
+def test_an_unfinished_session_with_uuid_origins_resumes_through_reuse(make_run, capsys, tmp_path):
+    """Step 13, commit 11b: a session saved before the redesign (its steps adapted from entries of the older layout,
+    by uuid) goes back to reuse, reads the context and replays its earlier decisions: each step becomes new with a
+    note, and the older layout's files are not read or changed."""
+    shutil.copytree(E2, tmp_path / "catalog")
+    before = tree(tmp_path / "catalog")
+    old_ids = sorted(p.stem for p in (tmp_path / "catalog" / "functions").glob("*.json"))[:2]
+    run = skeleton_run(make_run, fn("download", catalog_id=old_ids[0], source="adapt"),
+                       fn("plot", catalog_id=old_ids[1], source="adapt"), stage="reuse")
+    out = context(run, capsys)
+    assert [n["catalog_matches"] for n in out["nodes"]] == [[], []] and "older catalog layout" in out["catalog_note"]
+    out = apply(run, capsys, [{"node": "download", "decision": "adapt", "catalog_id": old_ids[0]},
+                              {"node": "plot", "decision": "adapt", "catalog_id": old_ids[1]}])
+    assert [(c["name"], c["source"], c["catalog_id"]) for c in out["candidates"]] == [("download", "new", None),
+                                                                                       ("plot", "new", None)]
+    assert sum("an entry of the older catalog layout, which reuse no longer reads" in n for n in out["notes"]) == 2
     assert tree(tmp_path / "catalog") == before and state(run)["catalog_sources"] == {}
 
 
@@ -353,7 +371,10 @@ def test_a_step_reused_from_an_old_entry_is_saved_by_the_usual_rules(make_run, c
     s = json.loads((run2 / "state.json").read_text())
     s["catalog_dir"] = str(tmp_path / "empty")
     (run2 / "state.json").write_text(json.dumps(s))
-    assert plan_lines(run2, capsys)[0].startswith(f"- `fresh` → new `fresh@v1` (from {UUID} (older layout))")
+    p = ok(V, ["plan", "--session", str(run2)], capsys)
+    assert p["lines"][1].startswith("- `fresh` → new `fresh@v1` (from a function in the older catalog layout, which is no "
+                                    "longer read) · keywords:") and UUID not in "\n".join(p["lines"])
+    assert p["detail_lines"][1].startswith(f"- `fresh` → new `fresh@v1` (from {UUID} (older catalog layout, not read))")
 
 
 # ── packages: a reused step keeps those stored with it ───────────────────────

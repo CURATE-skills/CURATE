@@ -3,11 +3,10 @@ from pathlib import Path
 
 import pytest
 
-import catalog
 import catalog_store
 import scratch
 from conftest import call, ok
-from curate_models import CatalogEntry, FunctionSpec, IOSpec, WorkflowSpec
+from curate_models import FunctionSpec, IOSpec, WorkflowSpec
 
 
 def state(run):
@@ -137,9 +136,10 @@ def catalog_files(request, built):
     if request.param == "new layout":
         catalog_store.Store(cat).save_function(f)
         return run, cat, cat / "functions" / "split" / "v1" / "main.py"
-    e = CatalogEntry(function_spec=f)
-    catalog.Catalog(cat).save_function(e)
-    return run, cat, cat / "functions" / f"{e.id}.json"
+    old = cat / "functions" / "6b447849-58a8-4439-aa3d-8a148670ddef.json"  # an entry file of the older layout
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text(json.dumps({"id": old.stem, "function_spec": f.model_dump()}))
+    return run, cat, old
 
 
 def verify(run, capsys, meanwhile):
