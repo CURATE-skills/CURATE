@@ -726,6 +726,51 @@ def _owner_of(gh: GitHub, user: str, repo: str, branch: str, t: dict, new: str) 
             if msg else "last commit unknown"}
 
 
+def labels_of(wf: dict) -> tuple[str | None, str | None]:
+    """(compute-server label, data-store label) of a FaaSr workflow JSON."""
+    servers = sorted(wf.get("ComputeServers") or {})
+    return (servers[0] if len(servers) == 1 else None), wf.get("DefaultDataStore")
+
+
+def label_change(s: dict, wf: dict, deploy_name: str) -> str | None:
+    """Why this run's bundle can't go into its deployment: an earlier run of the same deployment (same version
+    and name) registered it with other FaaSr labels (the compute-server label names the GitHub secret
+    <label>_PAT, the data-store label <label>_AccessKey and <label>_SecretKey). The labels come from the user's
+    settings (emit.faasr_labels), so a change there would silently change which secrets the deployment reads."""
+    mine = labels_of(wf)
+    runs = Path(s.get("run_dir") or "").parent
+    if not runs.is_dir():
+        return None
+    for d in sorted(runs.iterdir(), reverse=True):
+        if d.name == s.get("run_id") or not (d / "state.json").is_file():
+            continue
+        try:
+            other = json.loads((d / "state.json").read_text())
+            dep = other.get("deploy") or {}
+            if dep.get("deploy_name") != deploy_name or not ((dep.get("steps") or {}).get("register") or {}).get("ok"):
+                continue
+            theirs = labels_of(json.loads((Path((other.get("execution") or {})["bundle_dir"]) / "workflow.json").read_text()))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if theirs == mine:
+            return None
+        (oc, os_), (nc, ns) = theirs, mine
+        changed = [f"compute target {oc!r} → {nc!r} (FAASR_COMPUTE_TARGET; secret {oc}_PAT → {nc}_PAT)"] if oc != nc else []
+        changed += [f"data store {os_!r} → {ns!r} (FAASR_DATA_STORE; secrets {os_}_AccessKey/_SecretKey → "
+                    f"{ns}_AccessKey/_SecretKey)"] if os_ != ns else []
+        return (f"the deployment {deploy_name} was registered by run {d.name} with other FaaSr labels than your settings "
+                f"give now: {'; '.join(changed)}. Nothing was changed. Safest: set FAASR_COMPUTE_TARGET={oc} and "
+                f"FAASR_DATA_STORE={os_} in your settings and start a new run of the version; the deployment and every "
+                "earlier run stay as they are. To use the new labels instead, remove the deployment first with "
+                f"/curate-skills:curate-deploy --teardown --workflow {s.get('workflow_id')} --all, then deploy again. "
+                "That teardown deletes the deployment and every run's payload and logs on GitHub and S3, and asks "
+                "about the runs' outputs in S3: keep them (the default), download them first, or delete them. To have "
+                "a local copy before that, type ! uv run --quiet <plugin>/scripts/monitor.py download-outputs --run "
+                f"{s.get('workflow_id')}/<run-id> for each run (it copies them into that run's outputs/). Local run "
+                "folders are never deleted")
+    return None
+
+
 def preflight(run: str, name: dict, gh: GitHub | None = None, token_source: str = "none",
               s3_factory=boto3_s3, overwrite_own: bool = False, done_steps=(), reused_steps=()) -> dict:
     """Read-only. name: deploy_name(). done_steps: deploy steps this run already finished (their
@@ -752,6 +797,8 @@ def preflight(run: str, name: dict, gh: GitHub | None = None, token_source: str 
                         "version); it is not continued: start a new run of the version with "
                         f"/curate-skills:curate --start-at deploy --workflow {s.get('workflow_id')} (teardown still "
                         "works on this run's deployment)")
+    if (p := label_change(s, wf, name["name"])):
+        problems.append(p)
     filled_wf, filled, unset = fill_placeholders(wf)
     if unset:
         problems.append(f"the bundle's placeholders cannot be filled in the deploy copy: {', '.join(unset)} "

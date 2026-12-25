@@ -118,13 +118,26 @@ def _spec(s: dict):
 
 
 def faasr_built(s: dict, run) -> dict:
-    """The FaaSr bundle in memory (cwl_faasr.build). The deploy settings that are not part of the
-    workflow come from the spec, as emit's bundle took them."""
+    """The FaaSr bundle in memory (cwl_faasr.build). The compute-server and data-store labels come from the
+    user's settings (emit.faasr_labels), never from the spec. A run of a published version (its spec is the
+    version's approved.json, outside the version hash) takes the workflow name and folder from the workflow ID;
+    deploy names the deployment and the run's S3 folder after it anyway. A session's own Gate 4 build keeps its
+    spec's name and folder (they name the external inputs Gate 4 shows)."""
     import cwl_faasr
+    import emit
+    import runstate
     spec = _spec(s)
+    if runstate.is_execution(s):
+        name = folder = s.get("workflow_name") or ids.slug(spec.name)
+    else:
+        name, folder = spec.name, spec.folder
     try:
-        return cwl_faasr.build(load_workflow(source_dir(s, run), deploy=True), spec.name, spec.folder, spec.compute_target,
-                               spec.data_store)
+        labels = emit.faasr_labels()
+    except ValueError as e:
+        raise ExecutionError(str(e)) from e
+    try:
+        return cwl_faasr.build(load_workflow(source_dir(s, run), deploy=True), name, folder, labels["compute_target"],
+                               labels["data_store"])
     except cwl_faasr.BuildError as e:
         raise ExecutionError("cannot be built for FaaSr: " + " | ".join(e.problems), e.problems) from e
 

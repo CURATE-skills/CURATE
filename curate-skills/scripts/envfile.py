@@ -19,7 +19,7 @@ from pathlib import Path
 # keys is S3_ACCESSKEY, and deploy accepts either.
 DEPLOY_NAMES = ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_ACTION_BRANCH", "FAASR_S3_ENDPOINT",
                 "FAASR_S3_BUCKET", "FAASR_S3_REGION", "GH_PAT", "S3_AccessKey", "S3_SecretKey",
-                "CURATE_DEPLOY_NAME_SUFFIX", "CURATE_MONITOR_MINUTES")
+                "CURATE_DEPLOY_NAME_SUFFIX", "CURATE_MONITOR_MINUTES", "FAASR_COMPUTE_TARGET", "FAASR_DATA_STORE")
 # The Pegasus target's settings (none are secrets): where Pegasus runs and how its jobs start.
 PEGASUS_NAMES = ("CURATE_PEGASUS_HOST", "CURATE_PEGASUS_RUNTIME")
 # Settings that were removed: still recognized, only to say they are no longer used.

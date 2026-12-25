@@ -208,7 +208,8 @@ keywords you already have are changed. If you choose the next version, their cod
 function's latest, which reuse offers first.
 
 **Code from someone else runs on your machine.** This code runs as you: it can read your files,
-including saved keys, and use the network. Import and run only what comes from people you trust.
+including saved keys, and use the network. Claude also reads the descriptions in imported functions
+and workflows, so import only from people you trust.
 - A session marks imported functions at Gate 2 and stub-tests them after you approve it, before
   you see them at Gate 3.
 - Rebuild lists the imported functions, where their code is, and every step it would test, and
@@ -278,6 +279,8 @@ Fill it in with an editor. The comments in the file say where to find each value
 | **Optional** | | | |
 | `CURATE_DEPLOY_NAME_SUFFIX` | Text added to the deployment's name; empty means none | `-alice` | no |
 | `CURATE_MONITOR_MINUTES` | How long the monitor watches a run; empty means 10 | `20` | no |
+| `FAASR_COMPUTE_TARGET` | FaaSr's name for your GitHub account; the run reads the secret `<name>_PAT`. Empty means `GH` | `GH` | no |
+| `FAASR_DATA_STORE` | FaaSr's name for your bucket; the run reads `<name>_AccessKey` and `<name>_SecretKey`. Empty means `S3` | `S3` | no |
 
 - Write each value right after the `=`, without spaces.
 - The three secrets must also be Actions secrets on the repo, under the same names (see

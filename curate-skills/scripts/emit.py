@@ -60,6 +60,24 @@ def _env(var: str) -> str:
     return os.environ.get(var, "").strip() or _placeholder(var)
 
 
+LABEL_RX = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+
+def faasr_labels() -> dict:
+    """The FaaSr compute-server and data-store labels, from the user's own settings (FAASR_COMPUTE_TARGET,
+    FAASR_DATA_STORE), else GH and S3. Never from a spec or an approved.json: the labels pick which of the
+    user's GitHub secrets a run reads (<compute>_PAT, <store>_AccessKey, <store>_SecretKey). {"compute_target",
+    "data_store", "source"}. Raises ValueError for a label FaaSr can't use."""
+    out = {"source": {}}
+    for key, var, default in (("compute_target", "FAASR_COMPUTE_TARGET", "GH"), ("data_store", "FAASR_DATA_STORE", "S3")):
+        value = os.environ.get(var, "").strip()
+        if value and not LABEL_RX.match(value):
+            raise ValueError(f"{var} = {value!r}: a FaaSr label is letters, digits and '_', starting with a letter")
+        out[key] = value or default
+        out["source"][key] = f"${var}" if value else "default"
+    return out
+
+
 def placeholders_used() -> list[str]:
     return [v for v in PLACEHOLDER_VARS if not os.environ.get(v, "").strip()]
 
@@ -326,7 +344,8 @@ def validate(wf: dict, level: str = "auto") -> dict:
 
 def secret_names(spec: WorkflowSpec) -> list[str]:
     names = set(BASE_SECRET_NAMES)
-    names.update({f"{spec.data_store}_AccessKey", f"{spec.data_store}_SecretKey"})
+    store = faasr_labels()["data_store"]
+    names.update({f"{store}_AccessKey", f"{store}_SecretKey"})
     names.update(s for n in spec.nodes for s in n.secrets)
     return sorted(names)
 
@@ -471,7 +490,8 @@ def validate_draft(spec: WorkflowSpec, draft: Path, level: str = "auto") -> dict
         return {"ok": False, "level": "cwl", "error": "; ".join(errors), "source": "draft"}
     import cwl_pegasus
     try:
-        built = cwl_faasr.build(wf, spec.name, spec.folder, spec.compute_target, spec.data_store, level)
+        labels = faasr_labels()
+        built = cwl_faasr.build(wf, spec.name, spec.folder, labels["compute_target"], labels["data_store"], level)
         faasr = {k: built["validation"][k] for k in ("ok", "level", "error")}
         faasr["problems"] = [] if faasr["ok"] else [faasr["error"]]
     except cwl_faasr.BuildError as e:

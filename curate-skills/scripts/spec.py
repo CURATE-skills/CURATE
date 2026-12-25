@@ -2247,6 +2247,7 @@ def _start_deploy(args) -> dict:
         **({"warnings": [f"`{vdir.parent}` had no {ids.WORKFLOWS_MARKER} file (the version was copied here); starting "
                          "adds it, and a .gitignore if there is none"]} if unmarked else {}),
         **({"imported": imported} if (imported := _imported_note(project, wid, vhash)) else {}),
+        "faasr": faasr_destination(wid),
     }
     if args.dry_run:
         return preview
@@ -2457,6 +2458,26 @@ def start_deploy_options(s: dict | None = None) -> list[str]:
     return ["Yes, deploy to FaaSr (cloud)", peg, "Stop"]
 
 
+def faasr_destination(wid: str) -> str:
+    """For "Start this run?": where a FaaSr run of version `wid` would go, from the user's own settings (the
+    repo and bucket), the workflow ID (the deployment and its run's folder) and the FaaSr labels (the secrets
+    it reads); nothing comes from the version's approved.json."""
+    import emit
+    env = {v: os.environ.get(v, "").strip() for v in ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_ACTION_BRANCH",
+                                                       "FAASR_S3_BUCKET", "FAASR_S3_ENDPOINT")}
+    unset = lambda v: f"<{v} not set>"  # noqa: E731
+    repo = (f"{env['FAASR_GH_USERNAME'] or unset('FAASR_GH_USERNAME')}/{env['FAASR_ACTION_REPO'] or unset('FAASR_ACTION_REPO')}")
+    try:
+        labels = emit.faasr_labels()
+    except ValueError as e:
+        return f"FaaSr: cannot be deployed: {e}"
+    name = wid + os.environ.get("CURATE_DEPLOY_NAME_SUFFIX", "").strip()
+    c, d = labels["compute_target"], labels["data_store"]
+    return (f"FaaSr: repo {repo} (branch {env['FAASR_ACTION_BRANCH'] or 'main'}) · data store {d}: bucket "
+            f"{env['FAASR_S3_BUCKET'] or unset('FAASR_S3_BUCKET')} at {env['FAASR_S3_ENDPOINT'] or 'the AWS default endpoint'} · "
+            f"folder {name}/<run id>/ · secrets {c}_PAT, {d}_AccessKey, {d}_SecretKey")
+
+
 def start_summary(at: str, p: dict) -> str:
     """What `start` will use, as markdown for /curate to print before starting."""
     src = p.get("source") or {}
@@ -2489,6 +2510,8 @@ def start_summary(at: str, p: dict) -> str:
     st = p.get("settings") or {}
     if st:
         lines.append("- Settings: " + ", ".join(f"{k} = {v['value']} ({v['source']})" for k, v in st.items()))
+    if p.get("faasr"):
+        lines.append("- " + p["faasr"].replace("/<run id>/", f"/{p['run_id']}/" if p.get("run_id") else "/<run id>/"))
     if p.get("imported"):
         lines.append("- Imported from another catalog (code written elsewhere):")
         lines += [f"  - {x}" for x in p["imported"]]
