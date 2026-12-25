@@ -100,7 +100,7 @@ counts. (A run from before step images has a single "Image:" line: copy that one
    nothing can be saved. Chat only without the tool. Never save without an explicit answer.
    **"Other" never saves anything by itself.** Write the user's text verbatim to
    `<session>/work/gate5-other.txt` and run `catalog_save.py edit --session <session> --file <that file>`
-   (never pass the text as an argument). It makes the edits the text names, one per line:
+   (never pass the text as an argument). It makes the edits the text names, on one line or several:
    `description for <step>: <text>`, `keywords for <step>: word, word`, `description for the
    workflow: <text>`; the user's edit always wins and is kept on later saves. If it says `not_an_edit`,
    nothing was changed: answer what the user asked or wanted. If it refuses an edit, tell the user why.

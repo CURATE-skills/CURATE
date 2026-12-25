@@ -200,3 +200,36 @@ def test_start_this_run_says_where_a_faasr_run_goes(tmp_path, capsys, monkeypatc
     line = next(x for x in S.start_summary("deploy", out).splitlines() if x.startswith("- FaaSr:"))
     assert line == ("- FaaSr: repo alice/faasr-actions (branch main) · data store S3: bucket data at "
                     f"https://s3.example.org · folder {WID}-a/{out['run_id']}/ · secrets GH_PAT, S3_AccessKey, S3_SecretKey")
+
+
+FAASR_NAMES = ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_ACTION_BRANCH", "FAASR_S3_BUCKET", "FAASR_S3_ENDPOINT",
+               "CURATE_DEPLOY_NAME_SUFFIX", "FAASR_COMPUTE_TARGET", "FAASR_DATA_STORE")
+
+
+def test_settings_only_in_the_settings_file_reach_start_this_run_and_the_bundle(tmp_path, capsys, monkeypatch):
+    """Checks on maxwell: "Start this run?" said the repo and bucket were not set although ~/.config/curate/.env
+    set them (spec.py never read the file; only deploy.py and monitor.py load it). The labels a bundle is built
+    with were read the same way. Now both read the environment, else the file, and the environment is unchanged."""
+    import envfile
+    for v in FAASR_NAMES:
+        monkeypatch.delenv(v, raising=False)
+    f = tmp_path / "settings.env"
+    f.write_text("FAASR_GH_USERNAME=alice\nexport FAASR_ACTION_REPO='faasr-actions'\nFAASR_S3_BUCKET=\"data\"\n"
+                 "FAASR_S3_ENDPOINT=https://s3.example.org\nFAASR_COMPUTE_TARGET=MyGH\nFAASR_DATA_STORE=MyStore\n")
+    monkeypatch.setattr(envfile, "default_path", lambda: f)
+    project = project_with_version(tmp_path)
+    out = ok(S, ["start", "--at", "deploy", "--workflow", WID, "--project-dir", str(project)], capsys)
+    line = next(x for x in out["summary"].splitlines() if x.startswith("- FaaSr:"))
+    assert line == ("- FaaSr: repo alice/faasr-actions (branch main) · data store MyStore: bucket data at "
+                    f"https://s3.example.org · folder {WID}/{out['run_id']}/ · secrets MyGH_PAT, MyStore_AccessKey, "
+                    "MyStore_SecretKey")
+    labels = emit.faasr_labels()
+    assert (labels["compute_target"], labels["data_store"]) == ("MyGH", "MyStore")
+    assert labels["source"] == {"compute_target": "FAASR_COMPUTE_TARGET in the settings file",
+                                "data_store": "FAASR_DATA_STORE in the settings file"}
+    s = runstate.load(Path(out["run"]))
+    built = X.faasr_built(s, Path(out["run"]))
+    assert set(built["workflow"]["ComputeServers"]) == {"MyGH"} and built["workflow"]["DefaultDataStore"] == "MyStore"
+    assert not any(v in __import__("os").environ for v in FAASR_NAMES)  # read, never loaded into the environment
+    monkeypatch.setenv("FAASR_DATA_STORE", "EnvStore")  # the environment still wins
+    assert emit.faasr_labels()["data_store"] == "EnvStore"

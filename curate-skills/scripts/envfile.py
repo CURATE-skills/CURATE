@@ -137,3 +137,17 @@ def load(environ=None, path: Path | None = None, names=None) -> dict:
         report["sources"][key] = "file"
         taken.add(up)
     return report
+
+
+def settings(names, environ=None, path: Path | None = None) -> dict:
+    """{NAME: (value, "env"|"file"|None)} for `names`: the environment first, else the settings file, as load()
+    does; neither os.environ nor `environ` is changed. For scripts that read deploy settings without loading the
+    file into their environment (spec.py's "Start this run?" line, the FaaSr labels a bundle is built with)."""
+    env = dict(os.environ if environ is None else environ)
+    report = load(env, path, names=names)
+    out = {}
+    for n in names:
+        val = next((str(v).strip() for k, v in env.items() if k.upper() == n.upper() and str(v).strip()), "")
+        src = next((s for k, s in report["sources"].items() if k.upper() == n.upper()), None)
+        out[n] = (val, src if val else None)
+    return out

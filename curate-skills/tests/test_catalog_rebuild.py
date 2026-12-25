@@ -536,8 +536,8 @@ def test_rebuilt_then_start_at_deploy_up_to_start_this_run(make_run, capsys, tmp
     got = rconfirm(mine, wid, project, capsys)
     assert got["ok"] and ids.version_hash(project / "workflows" / wid) == identity(which)["version_hash"]
     out = ok(S, ["start", "--at", "deploy", "--workflow", wid, "--project-dir", str(project), "--dry-run"], capsys)
-    assert out["start_options"][0] == "Yes, deploy to FaaSr (cloud)" and out["start_options"][-1] == "Stop"
-    assert "Yes, run on Pegasus" in out["start_options"][1]
+    assert out["start_options"][1] == "Yes, deploy to FaaSr (cloud)" and out["start_options"][-1] == "Stop"
+    assert "Yes, run on Pegasus" in out["start_options"][0]
     assert "- Imported from another catalog (code written elsewhere):" in out["summary"]
     assert "imported): stub-tested here" in out["summary"]
     # the catalog cannot be read any more: the results recorded at rebuild

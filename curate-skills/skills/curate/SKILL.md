@@ -50,11 +50,11 @@ Arguments: `$ARGUMENTS`
      Below, `<new>` is `--session <the returned session>`, or for `--start-at deploy` `--run <the
      returned reference>` (a run, not a session); the loop then uses the same flag.
      - **Yes** → `spec.py confirm-start <new>`, then the loop.
-     - **Yes, deploy to FaaSr (cloud)** → `spec.py confirm-start <new>` (records it as the
-       deploy choice), then the loop.
      - **Yes, run on Pegasus (…)** → `spec.py confirm-start <new> --deploy pegasus`, then
        the loop. If it is refused, show the `error` exactly (why the workflow cannot run on
        Pegasus) and ask again.
+     - **Yes, deploy to FaaSr (cloud)** → `spec.py confirm-start <new>` (records it as the
+       deploy choice), then the loop.
      - **Stop** → `spec.py set-stage <new> --stage stopped`. Nothing is deleted: the
        source was never touched, and the new session (or run) stays, marked stopped and unchanged
        otherwise. Print the `stop_message` it returns, exactly.

@@ -2432,9 +2432,17 @@ def cmd_start(args) -> dict:
         out = _start_from_run(args, at)
     new_state = load_state(out["run"]) if out.get("run") and (Path(out["run"]) / "state.json").is_file() else None
     extra = {"start_options": start_deploy_options(new_state)} if at == "deploy" else {}
-    summary = start_summary(at, out) + (pegasus_images_note(new_state) if at == "deploy" else "")
+    if at == "deploy" and (peg := pegasus_images_note(new_state)):
+        out = {**out, "pegasus": peg}
+    summary = start_summary(at, out)
     if args.dry_run:
         return {"ok": True, "dry_run": True, "start_at": at, **out, "summary": summary, **extra}
+    if at == "deploy" and out.get("run"):  # kept with the run, as the gates' text is
+        review = Path(out["run"]) / "review"
+        review.mkdir(parents=True, exist_ok=True)
+        (review / "start.md").write_text(summary + "\n\nOptions: " + " / ".join(extra["start_options"]) + "\n",
+                                         encoding="utf-8")
+        out = {**out, "review_line": f"Saved as {review / 'start.md'}"}
     return {"ok": True, "start_at": at, **out, "summary": summary, **extra}
 
 
@@ -2444,7 +2452,7 @@ def pegasus_images_note(s: dict | None) -> str:
         P = _pegasus()
         st = P.effective(s or {})
         p = P.plan(s, st) if s and s.get("spec") else {"ok": False}
-        return f"\n\nIf it runs on Pegasus: {P.images_line(p, st)}." if p["ok"] else ""
+        return f"Pegasus: {P.images_line(p, st)}" if p["ok"] else ""
     except Exception:  # noqa: BLE001 — never block the question on the note
         return ""
 
@@ -2454,7 +2462,7 @@ def start_deploy_options(s: dict | None = None) -> list[str]:
     --deploy yes|pegasus). The Pegasus label names the target and its step images, as at Gate 4."""
     label, _ = pegasus_option(s)
     peg = label.replace("Approve & run on Pegasus", "Yes, run on Pegasus")
-    return ["Yes, deploy to FaaSr (cloud)", peg, "Stop"]
+    return [peg, "Yes, deploy to FaaSr (cloud)", "Stop"]
 
 
 def faasr_destination(wid: str) -> str:
@@ -2462,15 +2470,17 @@ def faasr_destination(wid: str) -> str:
     repo and bucket), the workflow ID (the deployment and its run's folder) and the FaaSr labels (the secrets
     it reads); nothing comes from the version's approved.json."""
     import emit
-    env = {v: os.environ.get(v, "").strip() for v in ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_ACTION_BRANCH",
-                                                       "FAASR_S3_BUCKET", "FAASR_S3_ENDPOINT")}
+    import envfile
+    names = ("FAASR_GH_USERNAME", "FAASR_ACTION_REPO", "FAASR_ACTION_BRANCH", "FAASR_S3_BUCKET", "FAASR_S3_ENDPOINT",
+             "CURATE_DEPLOY_NAME_SUFFIX")
+    env = {k: v for k, (v, _) in envfile.settings(names).items()}  # the environment, else ~/.config/curate/.env
     unset = lambda v: f"<{v} not set>"  # noqa: E731
     repo = (f"{env['FAASR_GH_USERNAME'] or unset('FAASR_GH_USERNAME')}/{env['FAASR_ACTION_REPO'] or unset('FAASR_ACTION_REPO')}")
     try:
         labels = emit.faasr_labels()
     except ValueError as e:
         return f"FaaSr: cannot be deployed: {e}"
-    name = wid + os.environ.get("CURATE_DEPLOY_NAME_SUFFIX", "").strip()
+    name = wid + env["CURATE_DEPLOY_NAME_SUFFIX"]
     c, d = labels["compute_target"], labels["data_store"]
     return (f"FaaSr: repo {repo} (branch {env['FAASR_ACTION_BRANCH'] or 'main'}) · data store {d}: bucket "
             f"{env['FAASR_S3_BUCKET'] or unset('FAASR_S3_BUCKET')} at {env['FAASR_S3_ENDPOINT'] or 'the AWS default endpoint'} · "
@@ -2509,6 +2519,8 @@ def start_summary(at: str, p: dict) -> str:
     st = p.get("settings") or {}
     if st:
         lines.append("- Settings: " + ", ".join(f"{k} = {v['value']} ({v['source']})" for k, v in st.items()))
+    if p.get("pegasus"):
+        lines.append(f"- {p['pegasus']}")
     if p.get("faasr"):
         lines.append("- " + p["faasr"].replace("/<run id>/", f"/{p['run_id']}/" if p.get("run_id") else "/<run id>/"))
     if p.get("imported"):
@@ -3172,7 +3184,7 @@ def gate4_options(s: dict | None = None) -> list[str]:
     """Gate 4's options. The Pegasus one names where it would run and its step images ("maxwell ·
     3 images from python:3.13-slim"), or why it cannot run there."""
     peg, _ = pegasus_option(s)
-    return [FAASR_OPTION, peg, "Approve, no deploy", "Stop here"]
+    return [peg, FAASR_OPTION, "Approve, no deploy", "Stop here"]  # Pegasus first: nothing leaves the user's machines
 
 
 def pegasus_option(s: dict | None) -> tuple[str, bool]:
@@ -3439,7 +3451,7 @@ GATE_QUESTION = {1: "Approve this skeleton (the steps and their order)?",
 
 GATE_OPTIONS = {1: ["Approve", "Stop here"], 2: ["Approve", "Stop here"],
                 3: ["Approve", "Show the full code", "Stop here"],
-                4: [FAASR_OPTION, "Approve & run on Pegasus",
+                4: ["Approve & run on Pegasus", FAASR_OPTION,
                     "Approve, no deploy", "Stop here"],  # set per call: gate4_options(s)
                 5: GATE5_FALLBACK}  # set per call: gate5_options(s)
 

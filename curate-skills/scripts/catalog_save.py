@@ -11,7 +11,8 @@ Usage (prints JSON {"ok": ...}; exit 0 ok, 1 needs attention, 2 bad input):
   catalog_save.py plan --session S             what a save would do; writes nothing
   catalog_save.py set  --session S --json F    keep keywords and the user's answers in the session, and plan again
   catalog_save.py edit --session S [--file T]  the user's "Other" text at Gate 5 (T, or stdin): the edits it names,
-                                               one per line ("description for <step>: …", "keywords for <step>: a, b",
+                                               one or more, on one line or several ("description for <step>: …",
+                                               "keywords for <step>: a, b",
                                                "description for the workflow: …"); not_an_edit if it is not one
   catalog_save.py save --session S --plan ID [--workflow]
                                                save, if the plan is still the one that was shown; with
@@ -658,7 +659,7 @@ def options(plan: dict) -> list[str]:
     return out + ["Don't save"] + ([] if out else ["Stop here"])
 
 
-EDITING = ('To change a description or keywords, choose "Other" and type, one per line: '
+EDITING = ('To change a description or keywords, choose "Other" and type one or more of: '
            '`description for <step>: <text>`, `keywords for <step>: word, word`, or `description for the workflow: <text>`.')
 
 
@@ -758,8 +759,7 @@ WORKFLOW = ("the workflow", "workflow")
 def parse_edits(text: str, state: dict) -> dict:
     """The user's "Other" text at Gate 5 as set_answers data. NotAnEdit if a line is not an edit (the text is
     a question or a request: nothing is changed); InputError for an edit that cannot be made."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
+    if not text.strip():
         raise NotAnEdit("the text is empty")
     plan = make_plan(state)
     steps = {i["step"]: i for i in plan["steps"]}
@@ -767,7 +767,7 @@ def parse_edits(text: str, state: dict) -> dict:
     w = plan["workflow"]
     workflow_names = {*WORKFLOW, *(x for x in (w["workflow_id"], w["name"]) if x)}
     data: dict = {}
-    for line in lines:
+    for line in _edit_parts(text, {*steps, *by_name, *workflow_names}):
         m = EDIT.fullmatch(line)
         if not m:
             raise NotAnEdit(f"not an edit: {line!r}")
@@ -791,6 +791,18 @@ def parse_edits(text: str, state: dict) -> dict:
         else:
             data.setdefault("user_descriptions", {})[item["step"]] = value
     return data
+
+
+def _edit_parts(text: str, targets: set[str]) -> list[str]:
+    """The edits in the "Other" text, one per part: a part starts at each "description for <step>:",
+    "keywords for <step>:" or "description for the workflow:" whose target exists, with or without a line break
+    before it (a pasted box often joins the lines). A line break still ends an edit: every other line must be an
+    edit itself, so a request written below an edit is not taken into its text."""
+    alts = "|".join(re.escape(t) for t in sorted(targets, key=len, reverse=True))
+    starts = [m.start() for m in re.finditer(rf"(?<![\w-])(?:description|keywords)\s+for\s+[`'\"]?(?:{alts})[`'\"]?\s*:",
+                                             text, re.I)] if alts else []
+    cuts = sorted({0, *starts, *(m.end() for m in re.finditer(r"\n", text))})
+    return [part for a, b in zip(cuts, [*cuts[1:], len(text)]) if (part := text[a:b].strip())]
 
 
 class NotAnEdit(Exception):

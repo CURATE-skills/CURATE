@@ -68,13 +68,15 @@ def faasr_labels() -> dict:
     FAASR_DATA_STORE), else GH and S3. Never from a spec or an approved.json: the labels pick which of the
     user's GitHub secrets a run reads (<compute>_PAT, <store>_AccessKey, <store>_SecretKey). {"compute_target",
     "data_store", "source"}. Raises ValueError for a label FaaSr can't use."""
+    import envfile
     out = {"source": {}}
+    found = envfile.settings(("FAASR_COMPUTE_TARGET", "FAASR_DATA_STORE"))  # the environment, else ~/.config/curate/.env
     for key, var, default in (("compute_target", "FAASR_COMPUTE_TARGET", "GH"), ("data_store", "FAASR_DATA_STORE", "S3")):
-        value = os.environ.get(var, "").strip()
+        value, where = found[var]
         if value and not LABEL_RX.match(value):
             raise ValueError(f"{var} = {value!r}: a FaaSr label is letters, digits and '_', starting with a letter")
         out[key] = value or default
-        out["source"][key] = f"${var}" if value else "default"
+        out["source"][key] = (f"${var}" if where == "env" else f"{var} in the settings file") if value else "default"
     return out
 
 

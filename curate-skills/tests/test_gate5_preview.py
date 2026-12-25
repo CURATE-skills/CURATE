@@ -493,3 +493,26 @@ def test_a_finished_session_with_an_old_uuid_origin_saves_and_leaves_the_old_fil
     assert meta(tmp_path / "d", "cut", 1).get("derived_from") is None  # a uuid is not a name@version origin
     assert spec_json(tmp_path / "d", "cut", 1)["description"] == "Sort the keys too."
     assert old.read_bytes() == before
+
+
+def test_several_edits_pasted_on_one_line_are_split_at_each_step(make_run, capsys, tmp_path):
+    """Checks on maxwell: an "Other" box joined three edits into one line, and all of it became the first step's
+    description. Each "description for <step>:" / "keywords for <step>:" / "description for the workflow:" whose
+    target exists starts a new edit, with or without a line break."""
+    run = done(make_run, tmp_path / "d", fn("cut"))
+    two = {**state(run)["spec"], "nodes": [*state(run)["spec"]["nodes"], {**state(run)["spec"]["nodes"][0], "name": "glue"}]}
+    write_state(run, spec=two, mga={"cut": {"status": "reused"}, "glue": {"status": "reused"}})
+    text = ("description for cut: Cut the text into lines. description for glue: Join the lines again, "
+            "as in `description for x: y`. keywords for cut: cut, lines")
+    out = edit(run, capsys, text)
+    assert out["edited"] == ["cut", "glue"]
+    a = state(run)["catalog_answers"]
+    assert a["cut"]["user_description"] == "Cut the text into lines."
+    assert a["glue"]["user_description"] == "Join the lines again, as in `description for x: y`."
+    assert a["cut"]["keywords"] == ["cut", "lines"]
+    # the same three on separate lines give the same answers
+    run2 = done(make_run, tmp_path / "e", fn("cut"))
+    two = {**state(run2)["spec"], "nodes": [*state(run2)["spec"]["nodes"], {**state(run2)["spec"]["nodes"][0], "name": "glue"}]}
+    write_state(run2, spec=two, mga={"cut": {"status": "reused"}, "glue": {"status": "reused"}})
+    edit(run2, capsys, text.replace(". description", ".\ndescription").replace(" keywords", "\nkeywords"))
+    assert state(run2)["catalog_answers"] == a

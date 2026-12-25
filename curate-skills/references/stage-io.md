@@ -22,9 +22,9 @@ produces it.
 
 `spec.py start --at <stage>` creates a **new** run from exactly one source; the source is never
 written (it is read without the run lock). `/curate` then shows the returned `summary` and asks
-"Start this run? Yes / Stop" (for `--start-at deploy`: "Yes, deploy to FaaSr (cloud)" / "Yes, run
-on Pegasus (<where> · N images from <base>)" / "Stop", the
-returned `start_options`); Stop marks the new run stopped and deletes nothing.
+"Start this run? Yes / Stop" (for `--start-at deploy`: "Yes, run on Pegasus (<where> · N images
+from <base>)" / "Yes, deploy to FaaSr (cloud)" / "Stop", the returned `start_options`; the text is
+also saved as the run's `review/start.md`); Stop marks the new run stopped and deletes nothing.
 
 | Source | Allowed stages | What is used |
 |---|---|---|

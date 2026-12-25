@@ -300,7 +300,7 @@ def test_start_at_deploy_from_a_version_approved_with_an_image_choice(peg_run, m
     from test_start import start
     code, out = start(capsys, peg_run, "deploy", "--workflow", s["workflow_id"])
     assert code == 0, out
-    assert out["start_options"][1].startswith("Yes, run on Pegasus (this machine · 1 image from python:")
+    assert out["start_options"][0].startswith("Yes, run on Pegasus (this machine · 1 image from python:")
     new = Path(out["run"])
     res = ok(S, ["confirm-start", "--run", out["reference"], "--deploy", "pegasus"], capsys)
     assert res["deploy_choice"] == "pegasus"

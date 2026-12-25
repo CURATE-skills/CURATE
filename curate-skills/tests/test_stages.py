@@ -418,8 +418,8 @@ def test_show_returns_a_short_question_options_and_the_marker(make_run, capsys, 
     assert out["markdown"].endswith(f"— end of Gate {gate} · session {run_id} —") and out["marker"] in out["markdown"]
     assert out["options"] == {1: ["Approve", "Stop here"], 2: ["Approve", "Stop here"],
                               3: ["Approve", "Show the full code", "Stop here"],
-                              4: ["Approve & deploy to FaaSr (cloud)",
-                                  "Approve & run on Pegasus (this machine · 1 image from python:3.12-slim)",
+                              4: ["Approve & run on Pegasus (this machine · 1 image from python:3.12-slim)",
+                                  "Approve & deploy to FaaSr (cloud)",
                                   "Approve, no deploy", "Stop here"]}[gate]
 
 

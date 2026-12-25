@@ -25,8 +25,8 @@ step 3.
    show the error at Gate 4 and ask.
 3. **Gate 4**: `spec.py show --session <session> --gate 4`, print its `markdown` verbatim as a message — never re-formatted (the user does not see tool results) — then its `review_line` (`Full review: <path>`) on its own line. **Print the content first, then ask; never ask before printing it**
    with AskUserQuestion — the returned `question`, `header` and `options`, no previews. Use the
-   options exactly as returned: **Approve & deploy to FaaSr (cloud)** / **Approve & run on Pegasus
-   (<where> · N images from <base>)** / **Approve, no deploy** / **Stop here**; when the workflow
+   options exactly as returned: **Approve & run on Pegasus (<where> · N images from <base>)** /
+   **Approve & deploy to FaaSr (cloud)** / **Approve, no deploy** / **Stop here**; when the workflow
    cannot run on Pegasus, the Pegasus option reads **Approve & run on Pegasus (not available:
    <short reason>)** —
    every time, also after a change request or a question from the user
