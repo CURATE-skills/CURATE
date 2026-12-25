@@ -1,0 +1,12 @@
+{
+  "name": "generate_text",
+  "description": "Entry step. Generate the benchmark input text of W=5000 total words. For the input text generation, use [cat, dog, bird, horse, pig], each distributed evenly and shuffled randomly (M=5 different words, 1000 occurrences each). Build a list with W/len(vocab) copies of each word, shuffle it with Python's random module, and write it as a single plain-text file of whitespace-separated words. W and the vocabulary should be overridable via function arguments with these defaults. This is the only vocabulary-specific step.",
+  "keywords": [
+    "generate",
+    "text",
+    "entry",
+    "step",
+    "benchmark"
+  ],
+  "latest": 1
+}

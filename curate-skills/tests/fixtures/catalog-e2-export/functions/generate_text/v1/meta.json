@@ -1,0 +1,7 @@
+{
+  "packages": [],
+  "spec_hash": "v1:sha256:6cc411f69c42df12056229d993e9110972cc8310e8845750e9b539fae5d7b987",
+  "code_hash": "v1:sha256:73c76c0390841ef70ff304cb4650a8d243519d83f53180fb28beb38cfb405f86",
+  "created": "2026-12-25T00:27:33+00:00",
+  "workflow": "mapreduce-word-count-v1"
+}

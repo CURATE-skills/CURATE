@@ -1,0 +1,30 @@
+{
+  "description": "The split function partitions the input text into N batches (N=3, the number of mapping functions; configurable via a function argument). Read the full input text, tokenize on whitespace, and divide the word sequence into N contiguous, near-equal batches (sizes differ by at most one; no word is lost or duplicated). Write one plain-text batch per mapper, numbered 1..N to match the mapper ranks. Must work for any input text, vocabulary size and word frequency.",
+  "inputs": [
+    {
+      "slot": "input1",
+      "gets": "one",
+      "type": "txt",
+      "kind": "file",
+      "read": null,
+      "description": "full input text",
+      "example_file": "input_text.txt"
+    }
+  ],
+  "outputs": [
+    {
+      "slot": "output1",
+      "gets": "list",
+      "type": "txt",
+      "kind": "file",
+      "read": null,
+      "description": "one batch per mapper rank 1..N",
+      "example_file": "text_batch_{rank}.txt"
+    }
+  ],
+  "params": {
+    "ranked": false,
+    "example_rank": 1
+  },
+  "secrets": []
+}

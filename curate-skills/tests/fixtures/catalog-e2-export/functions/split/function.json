@@ -1,0 +1,8 @@
+{
+  "name": "split",
+  "description": "The split function partitions the input text into N batches (N=3, the number of mapping functions; configurable via a function argument). Read the full input text, tokenize on whitespace, and divide the word sequence into N contiguous, near-equal batches (sizes differ by at most one; no word is lost or duplicated). Write one plain-text batch per mapper, numbered 1..N to match the mapper ranks. Must work for any input text, vocabulary size and word frequency.",
+  "keywords": [
+    "split"
+  ],
+  "latest": 1
+}

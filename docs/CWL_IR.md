@@ -162,8 +162,12 @@ s:version: "3"
 curate:content_hash: sha256:...
 ```
 
-- The **workflow ID** is `<name>-v<N>`, where `<name>` is a slug of the title (`[a-z0-9-]`),
-  unique in the global catalog (`~/.curate/catalog`). Parse it with `^(.+)-v(\d+)$`.
+- The **workflow ID** is `<name>-v<N>`, where `<name>` is a slug of the title (`[a-z0-9-]`). Parse it
+  with `^(.+)-v(\d+)$`. The number is chosen when Gate 4 approves, under the catalog's lock, after every
+  version and reservation of that name in the catalog and every version folder of that name in the
+  project, and reserved in the catalog (`<catalog>/workflows/<name>/reserved/v<N>/`) until the version
+  is saved there, so two projects never get the same ID. Numbers can have gaps (an approval that was
+  never published keeps its number).
 - The **name** is asked for at the sketch and checked against the catalog then. It is stored
   in the session's state.
 - **Every approved generation of an existing workflow is a new version**, numbered when Gate 4
@@ -172,11 +176,8 @@ curate:content_hash: sha256:...
   workflow it belongs to comes from lineage (a reused catalog workflow, or `--from-run`) or
   from the name; a name that is taken with no lineage makes CURATE ask: a new name, or a new
   version of the existing workflow. A version folder is never edited.
-- **Old catalog entries keep their place.** A workflow saved before IDs (a uuid-only catalog entry)
-  is given the lowest free version number of its name the first time it is seen, recorded in
-  `<catalog>/reservations.json` and always read back from there; new versions are numbered after
-  the held ones, and the catalog migration makes the recorded numbers official. A held or published
-  number never changes.
+- **Old catalog entries are not counted.** Entries of the older catalog layout (uuid files,
+  `reservations.json`) are not read, for numbers either.
 - **Content hash:** sha256 over the normalized `workflow.yml` with `label`, `doc`, every `s:`
   field, `curate:content_hash` and every input `default` removed, plus the function files. It
   never decides the version; it only detects duplicates. A new version identical to an

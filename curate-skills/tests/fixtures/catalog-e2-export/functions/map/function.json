@@ -1,0 +1,12 @@
+{
+  "name": "map",
+  "description": "Ranked map step (N=3 instances). N parallel map functions count how often each word occurs in their text chunk: each instance uses faasr_rank() to read the text batch matching its rank, counts word occurrences with no hard-coded vocabulary (any words, any frequency), and writes its partial count dictionary Y_i (word -> count) as JSON, numbered by its rank. Must be fully generalizable to vocabularies of any size and frequency.",
+  "keywords": [
+    "map",
+    "ranked",
+    "step",
+    "n",
+    "instances"
+  ],
+  "latest": 1
+}

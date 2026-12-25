@@ -1,0 +1,6 @@
+{
+  "name": "mapreduce-word-count",
+  "description": "MapReduce word counting benchmark: generate text, split into N=3 batches, N parallel mappers, shuffle (flatten), M=5 parallel reducers.",
+  "created": "2026-12-25T00:27:33+00:00",
+  "latest": 1
+}

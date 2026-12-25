@@ -9,7 +9,6 @@ import pytest
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
-import catalog  # noqa: E402
 import function_hash as H  # noqa: E402
 import plain_contract as PC  # noqa: E402
 from curate_models import FunctionSpec, IOSpec, WorkflowSpec  # noqa: E402
@@ -216,9 +215,9 @@ GOLDEN = {  # function: (code hash, spec hash), without "v1:sha256:"
 
 
 def real_functions() -> dict[str, FunctionSpec]:
-    e2 = catalog.Catalog(FIX / "catalog-e2-mapreduce")
+    import e2seed  # the E2 seed, as the export of the new catalog has it
     weather = WorkflowSpec.model_validate_json((FIX / "cwl-ref" / "weather" / "spec.json").read_text())
-    return {f.name: f for f in [*(e.function_spec for e in e2.functions.values()), *weather.nodes]}
+    return {f.name: f for f in [*e2seed.nodes(), *weather.nodes]}
 
 
 def test_golden_hashes():

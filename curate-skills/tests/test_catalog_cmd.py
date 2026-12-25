@@ -471,9 +471,12 @@ def test_curate_catalog_skill_commands_run_as_documented(saved, tmp_path):
     assert {r.split()[1] for r in rows} == {"where", "list", "show", "search", "init", "label", "export", "import",
                                             "rebuild"}
     assert "Not here yet" not in text_
-    (tmp_path / ".curate").mkdir(exist_ok=True)
-    (tmp_path / ".curate" / "catalog-label.txt").write_text("keywords: split, chunks\n")
-    fill = {"<query>": "count words", "<name>": "split", " [--functions \\| --workflows]": " --workflows",
+    assert "catalog-label.txt" not in text_ and "`.curate/" not in text_.split("## Which catalog")[0]
+    work = tmp_path / "plain-folder"  # not a CURATE project
+    work.mkdir()
+    label = tmp_path / "curate-label-abc.txt"
+    label.write_text("keywords: split, chunks\n")
+    fill = {"<the label file>": str(label), "<query>": "count words", "<name>": "split", " [--functions \\| --workflows]": " --workflows",
             "<dir>": str(tmp_path / "exported"), "<that file>": str(tmp_path / "choices.txt"),
             "<workflow-id>": "mapreduce-wordcount-v1", "<project>": str(tmp_path / "rebuilt-into")}
     (tmp_path / "choices.txt").write_text("")
@@ -484,11 +487,26 @@ def test_curate_catalog_skill_commands_run_as_documented(saved, tmp_path):
         for k, v in fill.items():
             cmd = cmd.replace(k, v)
         line = f'"{sys.executable}" "{PLUGIN}/scripts/catalog_cmd.py" {cmd.split(" ", 1)[1]}{suffix}'
-        proc = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=60, cwd=tmp_path,
+        proc = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=60, cwd=work,
                               env={**os.environ, "CURATE_CATALOG_DIR": str(saved.root)})
         assert proc.returncode == 0, (row, proc.stdout, proc.stderr)
         assert json.loads(proc.stdout)["ok"] is True, row
     assert saved.function_labels("split")["keywords"] == ["split", "chunks"]
+    assert not (work / ".curate").exists() and sorted(p.name for p in work.iterdir()) == []  # nothing left there
     bad = subprocess.run(["sh", "-c", f'"{sys.executable}" "{PLUGIN}/scripts/catalog_cmd.py"{suffix} where'],
                          capture_output=True, text=True)
     assert bad.returncode == 2  # flags before the subcommand are rejected
+
+
+def test_every_catalog_command_in_the_readme_is_in_the_skill():
+    readme = (PLUGIN / "README.md").read_text()
+    section = readme[readme.index("## Catalog"):readme.index("### Or just ask your catalog")]
+    used = set(re.findall(r"`/curate-skills:curate-catalog (\w+)", section))
+    skill = (PLUGIN / "skills" / "curate-catalog" / "SKILL.md").read_text()
+    rows = {r.split()[1] for r in re.findall(r"`(catalog_cmd\.py [^`]+)`", skill)}
+    assert used == {"where", "list", "show", "search", "label", "export", "import", "rebuild"}
+    assert used <= rows
+    assert "`/curate-skills:curate-doctor`" in section
+    for line in ("This code runs as you", "No version, description or keywords you already have are changed",
+                 "--workflows mapreduce-wordcount-v2", "/curate-skills:wda-finalize --session <session_id>"):
+        assert line in section.replace("\n", " ") or line in section, line

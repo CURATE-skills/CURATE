@@ -6,6 +6,11 @@ Two kinds of state, two words:
   `<project>/.curate/sessions/<session-id>/` (its `state.json`, `draft/`, `history/`, `review/`,
   `work/`). Session commands (`spec.py`, `scratch.py`, `emit.py`, `stubtest.py`, `catalog.py`,
   `catalog_save.py`) take `--session <id or folder>`; `--run` is the old name, still accepted.
+- The **catalog** (`catalog_dir`) holds `functions/<name>/v<N>/`, `workflows/<name>/v<N>/` and
+  `workflows/<name>/reserved/v<N>/`, `imports/` (import records), `tested/<name>@v<N>.json` (stub-test
+  passes of imported functions on rebuild: code and spec hashes, date, machine) and `.tmp/`. A rebuild
+  writes `<project>/.curate/rebuilt/<workflow-id>.json` (the imported functions and their results, for
+  "Start this run?"; outside the version folder, so the version hash does not change).
 - A **run** is one execution of a published version:
   `<project>/workflows/<workflow-id>/runs/<run-id>/`, named `<workflow-id>/<run-id>`. Run commands
   (`deploy.py`, `pegasus_deploy.py`, `monitor.py`) take `--run <workflow-id>/<run-id>` (a run id or

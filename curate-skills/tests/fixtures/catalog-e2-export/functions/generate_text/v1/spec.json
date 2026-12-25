@@ -1,0 +1,20 @@
+{
+  "description": "Entry step. Generate the benchmark input text of W=5000 total words. For the input text generation, use [cat, dog, bird, horse, pig], each distributed evenly and shuffled randomly (M=5 different words, 1000 occurrences each). Build a list with W/len(vocab) copies of each word, shuffle it with Python's random module, and write it as a single plain-text file of whitespace-separated words. W and the vocabulary should be overridable via function arguments with these defaults. This is the only vocabulary-specific step.",
+  "inputs": [],
+  "outputs": [
+    {
+      "slot": "output1",
+      "gets": "one",
+      "type": "txt",
+      "kind": "file",
+      "read": null,
+      "description": "W whitespace-separated words, shuffled",
+      "example_file": "input_text.txt"
+    }
+  ],
+  "params": {
+    "ranked": false,
+    "example_rank": 1
+  },
+  "secrets": []
+}

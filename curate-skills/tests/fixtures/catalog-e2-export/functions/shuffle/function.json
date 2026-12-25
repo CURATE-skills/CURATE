@@ -1,0 +1,11 @@
+{
+  "name": "shuffle",
+  "description": "Shuffle flattens the resulting array Y_i of per-mapper word counts. The available workflow primitives necessitate the shuffle function, not relying on the array Y_i itself but flattening it to enable the desired level of parallelism in reduce. Read all N mapper partial-count files (N configurable via argument), flatten them into a list of (word, partial_count) pairs grouped by word, sort the distinct words deterministically, and partition them across the M reducers (M=5, configurable via argument) round-robin by sorted index so every word goes to exactly one reducer. Write one JSON partition per reducer rank 1..M mapping each assigned word to its list of partial counts; a reducer with no words gets an empty object. Must be fully generalizable to vocabularies of any size and frequency (number of distinct words may be smaller or larger than M).",
+  "keywords": [
+    "shuffle",
+    "flattens",
+    "resulting",
+    "array"
+  ],
+  "latest": 1
+}

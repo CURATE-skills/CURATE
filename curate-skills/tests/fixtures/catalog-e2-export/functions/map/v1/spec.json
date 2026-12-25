@@ -1,0 +1,30 @@
+{
+  "description": "Ranked map step (N=3 instances). N parallel map functions count how often each word occurs in their text chunk: each instance uses faasr_rank() to read the text batch matching its rank, counts word occurrences with no hard-coded vocabulary (any words, any frequency), and writes its partial count dictionary Y_i (word -> count) as JSON, numbered by its rank. Must be fully generalizable to vocabularies of any size and frequency.",
+  "inputs": [
+    {
+      "slot": "input1",
+      "gets": "one",
+      "type": "txt",
+      "kind": "file",
+      "read": null,
+      "description": "this instance's text batch",
+      "example_file": "text_batch_{rank}.txt"
+    }
+  ],
+  "outputs": [
+    {
+      "slot": "output1",
+      "gets": "one",
+      "type": "json",
+      "kind": "file",
+      "read": null,
+      "description": "partial word counts Y_i (word -> count)",
+      "example_file": "map_counts_{rank}.json"
+    }
+  ],
+  "params": {
+    "ranked": true,
+    "example_rank": 3
+  },
+  "secrets": []
+}

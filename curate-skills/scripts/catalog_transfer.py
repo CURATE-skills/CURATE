@@ -30,7 +30,7 @@ plan's ID (catalog_cmd.py import ... --confirm ID). Planning writes nothing, not
   Fields with a function name or version: the folders, function.json "name", uses.json "name"/"version",
   meta.json "derived_from" (mapped to the version it names here; else kept as "derived_from_export" with
   the name, version and hashes). main.py and spec.json hold no name, so the hashes never change, and
-  approved.json (part of the project's version hash) is kept as it is: its catalog_id values are history.
+  approved.json (outside the version hash; checked on every read by execution.approved_from_version) is kept as it is: its catalog_id values are history.
   Labels of a function or workflow already here are never changed (only "latest" follows the folders).
   A workflow version identical here (ignoring stored_from) is linked; other content under that ID, a
   number reserved here, or a name that is here (versions or reservations) with no identical version is

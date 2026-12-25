@@ -37,12 +37,12 @@ Arguments: `$ARGUMENTS`
 Every command prints JSON with a `lines` list: show those lines to the user as they are. Add
 `--catalog-dir <dir>` (also after the subcommand) when the user names a folder.
 
-**Changing a description or keywords (`label`).** Write the user's words, unchanged, to
-`.curate/catalog-label.txt` in the project, one per line: `description: <text>` and/or
-`keywords: a, b, c` (a workflow has a description only). Then run
-`catalog_cmd.py label <name> --file .curate/catalog-label.txt` (with `--function` or `--workflow` if the
-script says the name is both). Never put the user's text on the command line. It makes no new version, and
-later saves keep the user's text.
+**Changing a description or keywords (`label`).** Write the user's words, unchanged, to a new file under
+`/tmp/` (for example `/tmp/curate-label-<a few random letters>.txt`), never in the project or the current
+folder, one per line: `description: <text>` and/or `keywords: a, b, c` (a workflow has a description only).
+Then run `catalog_cmd.py label <name> --file <the label file>` (with `--function` or `--workflow` if the
+script says the name is both), and delete the file afterwards. Never put the user's text on the command
+line. It makes no new version, and later saves keep the user's text.
 
 **Importing (`import <dir>`): nothing is written until the user confirms a plan.**
 
@@ -72,7 +72,7 @@ another catalog runs on this machine for its stub test, so nothing runs until th
    using its `options`: **Give test data** (ask for a folder of input files, then go back to step 1 with
    `--test-data <folder>` added: the plan is shown again), **Continue anyway** (run the step 2 command again
    with `--continue-untested` added; it is recorded, and "Start this run?" says so), or **Stop**.
-4. When it is in the project, tell the user: `/curate --start-at deploy --workflow <workflow-id>`.
+4. When it is in the project, tell the user: `/curate-skills:curate --start-at deploy --workflow <workflow-id>`.
 
 The test data folder is only read; its files are never copied into the catalog, the project or an export.
 
@@ -92,5 +92,5 @@ starts, so changing these later does not affect a run in progress.
 
 - Empty catalog: launch with `CURATE_CATALOG_DIR=$(mktemp -d)`, or `/curate --catalog <empty dir> …`.
 - Seeded catalog: `import <an export>` into a fresh folder, then run /curate with `--catalog <that folder>`.
-  The E2 MapReduce seed in the plugin (`tests/fixtures/catalog-e2-mapreduce/`) is still in the older layout,
-  which import refuses; it becomes an export in a later release.
+  The E2 MapReduce seed is in the plugin as an export: `${CLAUDE_PLUGIN_ROOT}/tests/fixtures/catalog-e2-export`
+  (5 functions and the workflow `mapreduce-word-count-v1`).

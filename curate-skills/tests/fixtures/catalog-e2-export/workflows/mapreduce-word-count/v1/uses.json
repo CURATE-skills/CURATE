@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "steps": [
+    {
+      "kind": "function",
+      "step": "generate_text",
+      "name": "generate_text",
+      "version": 1,
+      "code_hash": "v1:sha256:73c76c0390841ef70ff304cb4650a8d243519d83f53180fb28beb38cfb405f86",
+      "spec_hash": "v1:sha256:6cc411f69c42df12056229d993e9110972cc8310e8845750e9b539fae5d7b987"
+    },
+    {
+      "kind": "function",
+      "step": "split",
+      "name": "split",
+      "version": 1,
+      "code_hash": "v1:sha256:00bffadf5ff4347ed40309a84f8dac6cf3b0e61bf20c1bc018ad24853f9faa48",
+      "spec_hash": "v1:sha256:23ca5fb39162398b373711818b8d29b6e2447645b8dbefe9a9b0f1497817f712"
+    },
+    {
+      "kind": "function",
+      "step": "map",
+      "name": "map",
+      "version": 1,
+      "code_hash": "v1:sha256:4966819ad60f331a711ce5c91d4b3e661dc2e3855f64693bf048df0db667f68b",
+      "spec_hash": "v1:sha256:1bb7317528192f61d062382a396c3e3018c8a5b18e79db5b29d35dde377f7327"
+    },
+    {
+      "kind": "function",
+      "step": "shuffle",
+      "name": "shuffle",
+      "version": 1,
+      "code_hash": "v1:sha256:54d0d82528910ca3515632060a75f8b2449fcb5ce9741afef8121416415d381c",
+      "spec_hash": "v1:sha256:55cfe1c0dcfede032e340d64747ef94accfa8bd23fc33e63c6095a8c9829601e"
+    },
+    {
+      "kind": "function",
+      "step": "reduce",
+      "name": "reduce",
+      "version": 1,
+      "code_hash": "v1:sha256:ea535cdb517c15c4405cd6936cae3428c20986be3487b106fe25b9583ac8d07e",
+      "spec_hash": "v1:sha256:9a67a7ef292842587652dc182c9fd1ebd46505c6f7ce91403d220c6de4ca2dbc"
+    }
+  ]
+}

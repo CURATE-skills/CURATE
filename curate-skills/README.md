@@ -24,7 +24,7 @@ skeleton → reuse → resolve → generate → emit → (deploy → monitor) �
 | `/curate-skills:curate-deploy` | Deploys the workflow to FaaSr (your repo and bucket) or runs it on Pegasus, asking before each step; the target's bundle is built at deploy (optional) |
 | `/curate-skills:curate-monitor` | Watches a deployed or Pegasus run until it succeeds, fails or times out |
 | `/curate-skills:wda-finalize` | Summarizes the run and saves verified functions to the catalog (Gate 5) |
-| `/curate-skills:curate-catalog` | Inspects and manages the catalog: where, list, search, import, export |
+| `/curate-skills:curate-catalog` | Inspects and manages the catalog: where, list, show, search, label, export, import, rebuild |
 | `/curate-skills:curate-doctor` | Checks your setup (deploy settings with `--deploy`, the Pegasus target with `--pegasus`) |
 
 Internal, not run directly: the `curate-mga` subagent writes each function, with the
@@ -175,16 +175,60 @@ session yet. Type it again at Gate 3 (functions), or at Gate 2 (files, packages,
 
 ## Catalog
 
-The catalog holds the verified functions and workflows you saved at Gate 5.
+The catalog keeps the functions and workflows you saved at Gate 5, so later runs can reuse them.
+It is a folder: `~/.curate/catalog` unless you set another (see [Settings](#settings)). Each
+function and each workflow has numbered versions (`split@v2`, `mapreduce-wordcount-v2`); a version
+is never changed.
 
 | To… | Command |
 |---|---|
-| See where it is and how much is in it | `/curate-skills:curate-catalog where` |
-| List the functions (or the workflows) | `/curate-skills:curate-catalog list` (`list --workflows`) |
-| Search the functions | `/curate-skills:curate-catalog search <query>` |
-| Create an empty one | `/curate-skills:curate-catalog init` |
-| Add entries from a folder or file | `/curate-skills:curate-catalog import <path>` |
-| Copy it to a folder | `/curate-skills:curate-catalog export <dir>` |
+| See where it is and what is in it | `/curate-skills:curate-catalog where` |
+| List functions and workflows | `/curate-skills:curate-catalog list` |
+| Look at one: description, inputs and outputs, packages, where it came from, which workflows use it | `/curate-skills:curate-catalog show <name>` (or `show <name>@v2`) |
+| Find functions | `/curate-skills:curate-catalog search <words>` |
+| Change a description or keywords | `/curate-skills:curate-catalog label <name>` |
+| Share: copy some or all of it to a folder | `/curate-skills:curate-catalog export <folder>` |
+| Add what someone shared | `/curate-skills:curate-catalog import <folder>` |
+| Put a saved workflow into this project, to deploy it | `/curate-skills:curate-catalog rebuild <workflow-id>` |
+| Check it for problems | `/curate-skills:curate-doctor` |
+
+`show` doesn't print the code; a function's code is
+`<catalog>/functions/<name>/v<N>/main.py`.
+
+**Saving.** Gate 5 shows what would be saved, with each function's keywords and description, and
+saves only functions whose stub test passed. Saving the workflow saves its functions first.
+
+**Sharing.** `export <folder>` copies the whole catalog. To share one workflow, name it:
+`/curate-skills:curate-catalog export ~/share/wordcount --workflows mapreduce-wordcount-v2`. The
+export includes the exact function versions that workflow uses.
+
+**Importing.** Import shows a plan and writes nothing until you confirm it. If a name is taken here
+by a different function, you choose another name or the next version. No version, description or
+keywords you already have are changed. If you choose the next version, their code becomes that
+function's latest, which reuse offers first.
+
+**Code from someone else runs on your machine.** This code runs as you: it can read your files,
+including saved keys, and use the network. Import and run only what comes from people you trust.
+- A session marks imported functions at Gate 2 and stub-tests them after you approve it, before
+  you see them at Gate 3.
+- Rebuild lists the imported functions, where their code is, and every step it would test, and
+  asks before it runs anything.
+- If an imported function can't be tested here (it needs input files you didn't give), rebuild
+  lets you stop, give the files, or continue anyway. If you continue, "Start this run?" shows
+  which functions weren't tested here.
+
+**Rebuild and deploy.** `rebuild <workflow-id>` puts the saved version into this project's
+`workflows/` exactly as it was published. Then deploy it with
+`/curate-skills:curate --start-at deploy --workflow <workflow-id>`. If a step needs input files from outside the
+workflow, give a folder of them with `--test-data <folder>`; they are only read, never copied into
+the catalog, the project or an export.
+
+**An older catalog.** Catalogs made before this release (`functions/<id>.json` files) are not read:
+the commands say so, and never change or delete those files. Their functions are not reused. To
+carry a function over, save it again from the session that made it, if that session is still in
+its project: `/curate-skills:wda-finalize --session <session_id>` goes back to Gate 5 (it uses one
+revision round), and saving there writes it to the new catalog. A function without its session
+has to be generated again.
 
 ### Or just ask your catalog
 
@@ -194,6 +238,7 @@ Start with the command, then use plain words. Claude doesn't open the catalog wi
 - `/curate-skills:curate-catalog which workflows have I saved?`
 - `/curate-skills:curate-catalog find functions that download NOAA data`
 - `/curate-skills:curate-catalog export my catalog to ~/backup`
+- `/curate-skills:curate-catalog share my word count workflow with a colleague`
 
 ## Deploy to FaaSr (optional)
 

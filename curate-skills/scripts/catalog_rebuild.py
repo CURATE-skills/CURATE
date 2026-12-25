@@ -1,5 +1,5 @@
 """Rebuild a workflow saved in the catalog into a project (step 13, commit 9c), so it can be deployed with
-`/curate --start-at deploy --workflow <id>`.
+`/curate-skills:curate --start-at deploy --workflow <id>`.
 
   catalog_cmd.py rebuild <workflow-id> [--project-dir P] [--test-data DIR]                     the plan
   catalog_cmd.py rebuild <workflow-id> [--project-dir P] [--test-data DIR] --confirm ID [--continue-untested]
@@ -554,7 +554,7 @@ def result_lines(out: dict) -> list[str]:
         if out["continued"]:
             lines.append(f"Continued although {', '.join(f'`{s}`' for s in out['untested'])} "
                          f"{'was' if len(out['untested']) == 1 else 'were'} not tested here (your choice, recorded).")
-        lines.append(f"Deploy it with: /curate --start-at deploy --workflow {p['workflow_id']}")
+        lines.append(f"Deploy it with: /curate-skills:curate --start-at deploy --workflow {p['workflow_id']}")
     return lines
 
 

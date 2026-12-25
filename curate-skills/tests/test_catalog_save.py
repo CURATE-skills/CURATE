@@ -361,8 +361,8 @@ KEYWORDS = {"generate_text": "generate random text words sample synthetic test i
 
 
 def e2_session(session):
-    (wf,) = catalog.Catalog(E2).workflows.values()
-    return session(*wf.workflow_spec.nodes, workflow_id="mapreduce-v1")
+    import e2seed
+    return session(*e2seed.nodes(), workflow_id="mapreduce-v1")
 
 
 def test_the_search_targets_on_the_word_count_catalog(session, capsys):

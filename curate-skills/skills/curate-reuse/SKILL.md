@@ -10,7 +10,7 @@ allowed-tools: Read, Write, Glob, Grep, Bash(uv run --quiet ${CLAUDE_PLUGIN_ROOT
 
 Plugin folder (`<plugin>` in the stage file): `${CLAUDE_PLUGIN_ROOT}`.
 Script shorthand: `spec.py …` means `uv run --quiet ${CLAUDE_PLUGIN_ROOT}/scripts/spec.py …`
-(likewise `catalog.py`, `scratch.py`, `emit.py`, `stubtest.py`). Each prints JSON with `"ok"`;
+(likewise `scratch.py`, `emit.py`, `stubtest.py`). Each prints JSON with `"ok"`;
 exit 1 = needs attention, 2 = bad input.
 
 Run scripts in the plain form `uv run --quiet <plugin>/scripts/<script>.py …`: no variable assignments, no `&&` chains, no subshells.

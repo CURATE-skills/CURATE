@@ -1,7 +1,6 @@
 # Stage: emit (workflow draft, validation) → Gate 4
 
-Paths below are relative to `<plugin>`; `spec.py …`, `emit.py …`, `catalog.py …` are the script
-shorthand.
+Paths below are relative to `<plugin>`; `spec.py …` and `emit.py …` are the script shorthand.
 
 Run scripts in the plain form `uv run --quiet <plugin>/scripts/<script>.py …`: no variable assignments, no `&&` chains, no subshells.
 

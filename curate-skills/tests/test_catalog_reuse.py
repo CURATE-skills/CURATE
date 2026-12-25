@@ -176,8 +176,9 @@ def test_word_count_targets_are_found_first_in_wide_mode(make_run, capsys, tmp_p
              "map": "map count counts word words occurrences frequency parallel",
              "shuffle": "shuffle group regroup key keys partition sort",
              "reduce": "reduce sum total totals combine merge aggregate"}
-    for e in catalog.Catalog(E2).functions.values():
-        cat(tmp_path).save_function(e.function_spec, keywords=words[e.function_spec.name].split())
+    import e2seed
+    for f in e2seed.nodes():
+        cat(tmp_path).save_function(f, keywords=words[f.name].split())
     run = skeleton_run(make_run,
                        FunctionSpec(name="count_words", description="Count words in each chunk in parallel"),
                        FunctionSpec(name="group_counts", description="Group partial counts by key before reducing"),
