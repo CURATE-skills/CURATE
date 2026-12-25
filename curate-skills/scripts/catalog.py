@@ -1,6 +1,6 @@
 # /// script
 # requires-python = "==3.13.*"
-# dependencies = ["pydantic==2.11.7", "cwl-utils==0.47", "pyyaml==6.0.2"]
+# dependencies = ["pydantic==2.11.7", "cwl-utils==0.47", "pyyaml==6.0.2", "rank-bm25==0.2.2", "pegasus-wms.api==5.1.3"]
 # ///
 # Copyright (c) 2026 Nolan Cutler. MIT License; see NOTICE.
 # Derived from CURATE-prototype src/faasr_agents/catalog/store.py,
@@ -33,6 +33,7 @@ from typing import Optional
 
 from pydantic import ValidationError
 
+from catalog_store import DEFAULT_CATALOG_DIR, InputError, resolve_catalog_dir  # noqa: F401 (moved, step 13 11a)
 from plain_contract import is_plain
 from curate_models import (
     CATALOG_EXCLUDED_SPEC_FIELDS,
@@ -40,41 +41,6 @@ from curate_models import (
     WorkflowEntry,
     WorkflowSpec,
 )
-
-DEFAULT_CATALOG_DIR = Path.home() / ".curate" / "catalog"
-VERIFIED_STATUSES = {"passed", "reused"}
-
-
-class InputError(Exception):
-    pass
-
-
-# ── catalog dir resolution ───────────────────────────────────────────────────
-
-def _usable(value: Optional[str]) -> bool:
-    # a flag, the environment or the run's pinned value (the plugin setting: settings.plugin_value)
-    return bool(value and value.strip() and "${" not in value)
-
-
-def resolve_catalog_dir(catalog_dir: Optional[str] = None, session: Optional[str] = None,
-                        config_dir: Optional[str] = None) -> tuple[Path, str]:
-    if _usable(catalog_dir):
-        return Path(catalog_dir).expanduser().resolve(), "--catalog-dir"
-    if session:
-        state_path = Path(session) / "state.json"
-        if state_path.exists():
-            pinned = json.loads(state_path.read_text()).get("catalog_dir")
-            if _usable(pinned):
-                return Path(pinned).expanduser().resolve(), "run state"
-    env = os.environ.get("CURATE_CATALOG_DIR")
-    if _usable(env):
-        return Path(env).expanduser().resolve(), "CURATE_CATALOG_DIR"
-    import settings
-    cfg = settings.plugin_value(config_dir, "catalog_dir")
-    if cfg:
-        return Path(cfg).expanduser().resolve(), "plugin setting"
-    return DEFAULT_CATALOG_DIR, settings.NOT_FILLED if (config_dir or "").strip() else "default"
-
 
 # ── loading (from catalog/store.py, workflow_store.py) ───────────────────────
 
@@ -148,15 +114,6 @@ class Catalog:
         return max(hits, key=lambda e: e.version or 0, default=None)
 
 
-# ── search query (from agents/fca.py) ────────────────────────────────────────
-
-def node_query(node) -> str:
-    """Query for one workflow node, as built in agents/fca.py."""
-    name_tokens = node.name.replace("_", " ")
-    return (f"{name_tokens} {node.description} {' '.join(i.name for i in node.inputs)} "
-            f"{' '.join(o.name for o in node.outputs)}")
-
-
 # ── save (from orchestrator.py _do_save) ─────────────────────────────────────
 
 def load_run(session: Optional[str], spec_file: Optional[str]) -> tuple[WorkflowSpec, dict]:
@@ -177,6 +134,7 @@ def load_run(session: Optional[str], spec_file: Optional[str]) -> tuple[Workflow
 
 def save_functions(cat: Catalog, spec: WorkflowSpec, state: dict, only_verified: bool,
                    dry_run: bool = False) -> dict:
+    import catalog_save  # step 13 11a: the verified statuses live there now
     stored, skipped = [], []
     mga = state.get("mga") or {}
     existing_codes = {e.function_spec.code.strip() for e in cat.functions.values()
@@ -185,7 +143,7 @@ def save_functions(cat: Catalog, spec: WorkflowSpec, state: dict, only_verified:
         if not node.code:
             skipped.append({"name": node.name, "reason": "no code"})
             continue
-        if only_verified and (mga.get(node.name) or {}).get("status") not in VERIFIED_STATUSES:
+        if only_verified and (mga.get(node.name) or {}).get("status") not in catalog_save.VERIFIED_STATUSES:
             skipped.append({"name": node.name, "reason": "not verified"})
             continue
         if not is_plain(node.code):
@@ -296,26 +254,6 @@ def save_workflow(cat: Catalog, spec: WorkflowSpec, dry_run: bool = False, workf
 
 # ── import / export ──────────────────────────────────────────────────────────
 
-def deployed_run_problem(state: dict) -> Optional[str]:
-    """A deployed run is saved only after its monitor result is success, or success with an
-    unconfirmed match that the user accepted at Gate 5. A Pegasus run needs success."""
-    if state.get("deploy_choice") == "pegasus" and state.get("pegasus"):
-        result = (state.get("monitor") or {}).get("result")
-        return None if result == "success" else (
-            f"the Pegasus run has not been confirmed to work (monitor result {result or 'none'}); nothing is saved")
-    if state.get("deploy_choice") != "yes" or not state.get("deploy"):
-        return None
-    mon = state.get("monitor") or {}
-    if mon.get("result") == "success":
-        return None
-    if mon.get("result") == "success_unconfirmed":
-        return None if mon.get("accepted") else (
-            "the deployed run's Actions runs were matched by time only; the user has to accept that at "
-            "Gate 5 (monitor.py accept-unconfirmed) before anything is saved")
-    return (f"the deployed run has not been confirmed to work (monitor result {mon.get('result') or 'none'}); "
-            "nothing is saved")
-
-
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
 def _run_state(session) -> dict:
@@ -365,7 +303,8 @@ def run_command(args, root: Path) -> dict:
         raise InputError("this is a run (an execution): it deployed a version that the session which approved it published "
                          "(and saved); nothing is saved from it")
     if cmd in ("save-functions", "save-workflow") and args.session and not args.dry_run:
-        problem = deployed_run_problem(_run_state(args.session))
+        import catalog_save  # step 13 11a: the rule lives there now
+        problem = catalog_save.deployed_run_problem(_run_state(args.session))
         if problem:
             raise InputError(problem)
     if cmd == "save-functions":

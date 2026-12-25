@@ -70,6 +70,7 @@ from pathlib import Path
 
 import catalog
 import catalog_reuse
+import catalog_store
 import catalog_search
 import catalog_workflow
 import function_hash
@@ -80,7 +81,28 @@ from catalog_workflow import NotStorable
 from curate_models import FunctionSpec, WorkflowSpec
 from plain_contract import is_plain
 
-InputError = catalog.InputError
+InputError = catalog_store.InputError
+VERIFIED_STATUSES = {"passed", "reused"}
+
+
+def deployed_run_problem(state: dict) -> str | None:
+    """A deployed run is saved only after its monitor result is success, or success with an
+    unconfirmed match that the user accepted at Gate 5. A Pegasus run needs success."""
+    if state.get("deploy_choice") == "pegasus" and state.get("pegasus"):
+        result = (state.get("monitor") or {}).get("result")
+        return None if result == "success" else (
+            f"the Pegasus run has not been confirmed to work (monitor result {result or 'none'}); nothing is saved")
+    if state.get("deploy_choice") != "yes" or not state.get("deploy"):
+        return None
+    mon = state.get("monitor") or {}
+    if mon.get("result") == "success":
+        return None
+    if mon.get("result") == "success_unconfirmed":
+        return None if mon.get("accepted") else (
+            "the deployed run's Actions runs were matched by time only; the user has to accept that at "
+            "Gate 5 (monitor.py accept-unconfirmed) before anything is saved")
+    return (f"the deployed run has not been confirmed to work (monitor result {mon.get('result') or 'none'}); "
+            "nothing is saved")
 KEYWORDS = (4, 10)  # how many to propose
 
 
@@ -283,7 +305,7 @@ def _plan_step(store: Store, node: FunctionSpec, state: dict, taken: dict[str, s
     answers = _answers(state, node)
     for skip, reason in (
             (not (node.code or "").strip(), "no code"),
-            (status not in catalog.VERIFIED_STATUSES, f"not verified (stub test: {status or 'not run'})"),
+            (status not in VERIFIED_STATUSES, f"not verified (stub test: {status or 'not run'})"),
             (not is_plain(node.code), "not a plain function (older FaaSr style)"),
             (answers.get("skip"), "you chose not to save it")):
         if skip:
@@ -803,7 +825,7 @@ def _refuse_execution(state: dict) -> None:
 def save(session: Path, plan_id: str, workflow: bool = False) -> dict:
     state = runstate.load(session)
     _refuse_execution(state)
-    if problem := catalog.deployed_run_problem(state):
+    if problem := deployed_run_problem(state):
         raise InputError(problem)
     plan = make_plan(state)
     if plan["questions"]:

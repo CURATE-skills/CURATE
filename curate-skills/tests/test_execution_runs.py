@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import catalog
+import catalog_save
 import execution as X
 import ids
 import runstate
@@ -368,7 +369,7 @@ def test_gate5_of_a_generation_run_reads_its_execution_run(source_run, capsys):
     g5 = ok(S, ["show", "--session", str(source_run), "--gate", "5"], capsys)
     assert not g5.get("execution_run") and g5["options"] == S.GATE_OPTIONS[5]
     assert "✓ from the run" in g5["markdown"] and "### What would be saved" in g5["markdown"]
-    assert catalog.deployed_run_problem(state(source_run)) is None
+    assert catalog_save.deployed_run_problem(state(source_run)) is None
 
 
 # ── the two real versions, where they are ──

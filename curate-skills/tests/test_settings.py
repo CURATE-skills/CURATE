@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import catalog
+import catalog_store
 import doctor
 import monitor as M
 import pegasus_monitor as PM
@@ -33,7 +34,7 @@ def test_a_real_value_containing_the_words_is_kept(tmp_path):
     for real in (tmp_path / "user_config" / "catalog", tmp_path / "user_config.catalog_dir.d",
                  tmp_path / "catalog_dir"):
         assert settings.plugin_value(str(real), "catalog_dir") == str(real)
-        assert catalog.resolve_catalog_dir(None, None, str(real)) == (real.resolve(), "plugin setting")
+        assert catalog_store.resolve_catalog_dir(None, None, str(real)) == (real.resolve(), "plugin setting")
         assert doctor.resolve_catalog(None, {}, str(real)) == (real.resolve(), "plugin setting")
 
 
@@ -42,7 +43,7 @@ def test_a_real_value_containing_the_words_is_kept(tmp_path):
 @pytest.mark.parametrize("raw", leftovers("catalog_dir"))
 def test_catalog_dir_unfilled_falls_back(monkeypatch, tmp_path, raw):
     monkeypatch.chdir(tmp_path)
-    assert catalog.resolve_catalog_dir(None, None, raw) == (catalog.DEFAULT_CATALOG_DIR, settings.NOT_FILLED)
+    assert catalog_store.resolve_catalog_dir(None, None, raw) == (catalog_store.DEFAULT_CATALOG_DIR, settings.NOT_FILLED)
     path, source = doctor.resolve_catalog(None, {}, raw)
     assert source == settings.NOT_FILLED and "user_config" not in str(path) and path.name == "catalog"
     assert not any(tmp_path.iterdir())  # no folder named after the setting
@@ -54,7 +55,7 @@ def test_catalog_dir_set_value_reaches_the_catalog_commands(tmp_path, capsys):
     code, out = call(catalog_cmd, ["where", "--config-catalog-dir", str(cat)], capsys)
     assert code == 0 and out["catalog_dir"] == str(cat.resolve()) and out["catalog_dir_source"] == "plugin setting"
     code, out = call(catalog_cmd, ["where", "--config-catalog-dir", "user_config.catalog_dir"], capsys)
-    assert out["catalog_dir"] == str(catalog.DEFAULT_CATALOG_DIR) and out["catalog_dir_source"] == settings.NOT_FILLED
+    assert out["catalog_dir"] == str(catalog_store.DEFAULT_CATALOG_DIR) and out["catalog_dir_source"] == settings.NOT_FILLED
 
 
 # ── mga_retries / stubtest_mode, through spec.py init ──

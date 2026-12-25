@@ -375,7 +375,7 @@ def test_the_search_targets_on_the_word_count_catalog(session, capsys):
         assert found("group by key before reducing")[0] == "shuffle" and "map" in found("count words in parallel")
         assert found("combine word counts from all shards into totals")[0] == "reduce"
         for n in state(run)["spec"]["nodes"]:  # reuse's own query; keywords alone do not always put it first
-            hits = found(catalog.node_query(FunctionSpec(**n)))
+            hits = found(R.node_query(FunctionSpec(**n)))
             assert hits[0] == n["name"] if mode == "wide" else n["name"] in hits
 
 

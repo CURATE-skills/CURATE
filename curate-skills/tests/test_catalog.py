@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 import catalog
+import catalog_reuse
+import catalog_store
 from curate_models import CatalogEntry, FunctionSpec, IOSpec, WorkflowSpec
 
 
@@ -45,26 +47,26 @@ def test_resolution_order(tmp_path, monkeypatch):
     (run / "state.json").write_text(json.dumps({"catalog_dir": str(tmp_path / "pinned")}))
     monkeypatch.setenv("CURATE_CATALOG_DIR", str(tmp_path / "env"))
 
-    r = catalog.resolve_catalog_dir
+    r = catalog_store.resolve_catalog_dir
     assert r(str(tmp_path / "flag"), str(run), str(tmp_path / "cfg")) == (tmp_path / "flag", "--catalog-dir")
     assert r(None, str(run), str(tmp_path / "cfg")) == (tmp_path / "pinned", "run state")
     assert r(None, None, str(tmp_path / "cfg")) == (tmp_path / "env", "CURATE_CATALOG_DIR")
     monkeypatch.delenv("CURATE_CATALOG_DIR")
     assert r(None, None, str(tmp_path / "cfg")) == (tmp_path / "cfg", "plugin setting")
-    assert r(None, None, None) == (catalog.DEFAULT_CATALOG_DIR, "default")
+    assert r(None, None, None) == (catalog_store.DEFAULT_CATALOG_DIR, "default")
 
 
 def test_unset_plugin_setting_is_ignored():
     for v in ("", "  "):
-        assert catalog.resolve_catalog_dir(None, None, v)[1] == "default"
-    assert catalog.resolve_catalog_dir(None, None, "${user_config.catalog_dir}")[1] == \
+        assert catalog_store.resolve_catalog_dir(None, None, v)[1] == "default"
+    assert catalog_store.resolve_catalog_dir(None, None, "${user_config.catalog_dir}")[1] == \
         "default (plugin setting not filled in)"
 
 
 # ── the search query ──
 
 def test_node_query_matches_original_format():
-    q = catalog.node_query(fn("map_words", "count words", ["a.txt"], ["b.json"]))
+    q = catalog_reuse.node_query(fn("map_words", "count words", ["a.txt"], ["b.json"]))
     assert q == "map words count words a.txt b.json"
 
 

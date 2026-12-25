@@ -69,7 +69,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import plain_contract as PC  # noqa: E402
-from catalog import resolve_catalog_dir  # noqa: E402
+from catalog_store import resolve_catalog_dir  # noqa: E402
 from curate_models import clean_dependencies  # noqa: E402
 
 PYTHON = "3.13"

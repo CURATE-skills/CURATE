@@ -9,6 +9,7 @@ import pytest
 import runstate
 
 import catalog
+import catalog_save
 import deploy as D
 import envfile
 import spec as S
@@ -166,7 +167,7 @@ def test_monitor_and_finalize_checks_for_pegasus(source_run, capsys):
         save(source_run, s)
         code, out = call(S, ["require", "--session", str(source_run), "--stage", "finalize"], capsys)
         assert bool(out["problems"]) is problem, result
-        assert (catalog.deployed_run_problem(s) is not None) is problem, result
+        assert (catalog_save.deployed_run_problem(s) is not None) is problem, result
         if problem:
             assert out["problems"][0].startswith("the Pegasus run has not been confirmed to work")
 
@@ -197,11 +198,11 @@ def test_faasr_run_unchanged(source_run, capsys):
     assert ok(S, ["require", "--session", str(source_run), "--stage", "monitor"], capsys)["problems"] == []
     code, out = call(S, ["require", "--session", str(source_run), "--stage", "finalize"], capsys)
     assert out["problems"][0].startswith("the deployed run has not been confirmed to work (monitor result failure)")
-    assert catalog.deployed_run_problem(s).startswith("the deployed run has not been confirmed")
+    assert catalog_save.deployed_run_problem(s).startswith("the deployed run has not been confirmed")
     s["monitor"] = {"result": "success_unconfirmed"}
-    assert catalog.deployed_run_problem(s).startswith("the deployed run's Actions runs were matched by time only")
+    assert catalog_save.deployed_run_problem(s).startswith("the deployed run's Actions runs were matched by time only")
     s["monitor"]["accepted"] = True
-    assert catalog.deployed_run_problem(s) is None
+    assert catalog_save.deployed_run_problem(s) is None
     assert D.gate4_problem(state(source_run)) is None
     # Entering deploy and rewinding never adds the Pegasus field to a FaaSr run.
     ok(S, ["begin", "--session", str(source_run), "--stage", "deploy"], capsys)
@@ -215,7 +216,7 @@ def test_no_deploy_unchanged(source_run, capsys):
     s = state(source_run)  # the fixture approved Gate 4 without --deploy
     assert s["deploy_choice"] == "no" and s["stage"] == "finalize" and "pegasus" not in s
     assert ok(S, ["require", "--session", str(source_run), "--stage", "finalize"], capsys)["problems"] == []
-    assert catalog.deployed_run_problem(s) is None
+    assert catalog_save.deployed_run_problem(s) is None
 
 
 def test_pegasus_field_cleared_on_rewind(source_run, capsys):

@@ -56,7 +56,7 @@ import catalog_store
 import catalog_transfer
 import catalog_workflow
 import ids
-from catalog import InputError, resolve_catalog_dir
+from catalog_store import InputError, resolve_catalog_dir
 from catalog_save import USERS, clean_keywords, short
 from catalog_store import (CatalogUnavailable, DamagedVersion, FORMAT, LOCK, LinkProblem, MARKER, RESERVED, Store,
                            StoreError, TMP, old_entries, old_layout_note)

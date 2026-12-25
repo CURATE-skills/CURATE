@@ -12,6 +12,7 @@ import pytest
 import runstate
 
 import catalog
+import catalog_save
 import deploy as D
 import hostcmd
 import monitor
@@ -124,7 +125,7 @@ def test_running_then_success(launched, monkeypatch, capsys):
     assert f"--work {work}" in first[2]
     # finalize and Gate 5 work from it
     assert S.require_problems(S.load_state(launched), "finalize") == []
-    assert catalog.deployed_run_problem(s) is None
+    assert catalog_save.deployed_run_problem(s) is None
     md = ok(S, ["show", "--session", str(launched), "--gate", "5"], capsys)["markdown"]
     assert f"**Pegasus run** `{s['pegasus']['name']}` on this machine: success — 11/11 jobs done, DAGMan exit 0" in md
     assert f"- Results in `{outdir}/`: `results/word_count_1.json`, `results/word_count_2.json`" in md
@@ -168,7 +169,7 @@ def test_failure_stops_and_blocks_finalize(launched, monkeypatch):
     assert "pegasus-analyzer" in (Path(state(launched)["execution"]["dir"]) / "monitor-report.md").read_text()
     s["stage"] = "finalize"
     assert S.require_problems(s, "finalize")[0].startswith("the Pegasus run has not been confirmed to work (monitor result failure)")
-    assert catalog.deployed_run_problem(s).startswith("the Pegasus run has not been confirmed")
+    assert catalog_save.deployed_run_problem(s).startswith("the Pegasus run has not been confirmed")
 
 
 def test_timeout_then_recheck(launched, monkeypatch, capsys):

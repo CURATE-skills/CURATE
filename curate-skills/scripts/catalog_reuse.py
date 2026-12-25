@@ -31,6 +31,13 @@ class CannotReuse(Exception):
     pass
 
 
+def node_query(node) -> str:
+    """Query for one workflow node, as built in agents/fca.py."""
+    name_tokens = node.name.replace("_", " ")
+    return (f"{name_tokens} {node.description} {' '.join(i.name for i in node.inputs)} "
+            f"{' '.join(o.name for o in node.outputs)}")
+
+
 def parse(catalog_id) -> tuple[str, int | None] | None:
     m = ID.fullmatch(str(catalog_id or "").strip())
     return (m.group(1), int(m.group(2)) if m.group(2) else None) if m else None

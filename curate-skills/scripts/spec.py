@@ -281,7 +281,7 @@ def _new_run(args, request: str, run_id_hint: str = "") -> tuple[Path, dict, dic
             raise InputError(f"context file {raw} not found")
         context_files.append(ContextFile(name=p.name, path=str(p)))
 
-    catalog_dir, catalog_source = catalog_mod.resolve_catalog_dir(
+    catalog_dir, catalog_source = catalog_store.resolve_catalog_dir(
         args.catalog_dir, None, args.config_catalog_dir)
     retries, retries_source = resolve_setting(
         args.mga_retries, "CURATE_MGA_RETRIES", args.config_mga_retries, DEFAULT_MGA_RETRIES, _retries)
@@ -555,7 +555,7 @@ def cmd_prompt_context(args) -> dict:
         store, mode, warnings = reuse_store(s), reuse_search_of(s), []
         try:
             note = catalog_reuse.catalog_note(store)
-            matches = {n.name: catalog_reuse.search_lines(store, catalog_mod.node_query(n), args.k, mode, warnings)
+            matches = {n.name: catalog_reuse.search_lines(store, catalog_reuse.node_query(n), args.k, mode, warnings)
                        for n in spec.nodes}
         except catalog_store.StoreError as e:  # a newer format, or a folder that cannot be read
             raise InputError(f"the catalog {store.root} cannot be searched: {e}") from e
@@ -566,7 +566,7 @@ def cmd_prompt_context(args) -> dict:
                 "name": n.name, "description": n.description, "rank": n.rank,
                 "inputs": [{"name": i.name, "type": i.type} for i in n.inputs],
                 "outputs": [{"name": o.name, "type": o.type} for o in n.outputs],
-                "catalog_query": catalog_mod.node_query(n),
+                "catalog_query": catalog_reuse.node_query(n),
                 "catalog_matches": matches[n.name],
                 "prior_implementation": None if p is None else {
                     "description": p.description, "inputs": [i.name for i in p.inputs],
@@ -2338,7 +2338,7 @@ def _code_from_gate3(args, st: dict, src: Path, history: list, gate2_index: int,
 
 
 def _preview_settings(args) -> dict:
-    cat, cat_src = catalog_mod.resolve_catalog_dir(args.catalog_dir, None, args.config_catalog_dir)
+    cat, cat_src = catalog_store.resolve_catalog_dir(args.catalog_dir, None, args.config_catalog_dir)
     retries, r_src = resolve_setting(args.mga_retries, "CURATE_MGA_RETRIES", args.config_mga_retries,
                                      DEFAULT_MGA_RETRIES, _retries)
     mode, m_src = stubtest_mode()
@@ -3339,7 +3339,8 @@ def save_preview(s: dict, detailed: bool = False) -> list[str]:
         out += ["", f"Functions in the catalog: could not preview ({type(e).__name__}: {e})"]
     out += ["", _older_layout_line(s)]
     try:
-        blocked = catalog_mod.deployed_run_problem(s)
+        import catalog_save
+        blocked = catalog_save.deployed_run_problem(s)
     except Exception:  # noqa: BLE001
         blocked = None
     if blocked:

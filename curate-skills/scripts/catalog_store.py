@@ -87,6 +87,40 @@ NAME = re.compile(r"[a-z0-9_]+")
 VERSION_DIR = re.compile(r"v([1-9][0-9]*)")
 
 
+DEFAULT_CATALOG_DIR = Path.home() / ".curate" / "catalog"
+
+
+class InputError(Exception):
+    pass
+
+
+# ── catalog dir resolution ───────────────────────────────────────────────────
+
+def _usable(value: str | None) -> bool:
+    # a flag, the environment or the run's pinned value (the plugin setting: settings.plugin_value)
+    return bool(value and value.strip() and "${" not in value)
+
+
+def resolve_catalog_dir(catalog_dir: str | None = None, session: str | None = None,
+                        config_dir: str | None = None) -> tuple[Path, str]:
+    if _usable(catalog_dir):
+        return Path(catalog_dir).expanduser().resolve(), "--catalog-dir"
+    if session:
+        state_path = Path(session) / "state.json"
+        if state_path.exists():
+            pinned = json.loads(state_path.read_text()).get("catalog_dir")
+            if _usable(pinned):
+                return Path(pinned).expanduser().resolve(), "run state"
+    env = os.environ.get("CURATE_CATALOG_DIR")
+    if _usable(env):
+        return Path(env).expanduser().resolve(), "CURATE_CATALOG_DIR"
+    import settings
+    cfg = settings.plugin_value(config_dir, "catalog_dir")
+    if cfg:
+        return Path(cfg).expanduser().resolve(), "plugin setting"
+    return DEFAULT_CATALOG_DIR, settings.NOT_FILLED if (config_dir or "").strip() else "default"
+
+
 class StoreError(Exception):
     pass
 
