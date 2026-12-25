@@ -6,7 +6,8 @@
 
 Core checks (always): uv; the python3 the write-guard hook runs (>= 3.9); uv can provide
 Python 3.13 with the stage packages and FaaSr_py; CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1;
-the plugin is not loaded twice; the catalog folder is writable; `.curate/` is git-ignored (warn).
+the plugin is not loaded twice; the catalog folder is writable; leftovers of catalog rebuilds (information);
+`.curate/` is git-ignored (warn).
 --deploy adds: the deploy variables are set (names only) and a GitHub token is available
 (GH_PAT, else `gh auth token`). --online adds: the action repo and branch are readable with that
 token, and the S3 bucket answers head_bucket (read-only; run through uv with deploy.py's client).
@@ -268,6 +269,63 @@ def check_catalog_contents(r: Report, uv: str | None, flag, env, config):
         if row["check"] == "folder" and row["status"] == "ok":
             continue  # the core row above says it
         r.add("catalog", row["check"], row["status"], row["text"])
+
+
+# As catalog_rebuild.py (TEMP_BASE, SESSION_RX, VERSION_RX; a test keeps them the same).
+REBUILD_TEMP = "curate-rebuild"
+REBUILD_SESSION_RX = re.compile(r"\d+-[0-9a-f]+")
+REBUILD_VERSION_RX = re.compile(r"\..+\.tmp-rebuild-\d+-[0-9a-f]+")
+
+
+def _lock_free(lock: Path) -> bool | None:
+    """True if nobody holds the lock, False if someone does, None if it cannot be told. Never creates it;
+    a shared lock, at once released, so a rebuild is never kept waiting."""
+    try:
+        import fcntl
+        with open(lock, "r") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return True
+    except (OSError, ImportError):
+        return None
+
+
+def rebuild_leftovers(project: Path) -> list[tuple[Path, str]]:
+    """[(folder, "running" | "free" | "unknown")]: the temporary folders of catalog rebuilds (their test
+    sessions, and unfinished versions in this project's workflows/). Read-only."""
+    import tempfile
+    out = []
+    for base, rx in ((Path(tempfile.gettempdir()) / REBUILD_TEMP, REBUILD_SESSION_RX),
+                     (project / "workflows", REBUILD_VERSION_RX)):
+        try:
+            entries = sorted(base.iterdir()) if base.is_dir() else []
+        except OSError:
+            continue
+        for p in entries:
+            if not (p.is_dir() and rx.fullmatch(p.name)):
+                continue
+            lock = p.with_name(p.name + ".lock")
+            free = _lock_free(lock) if lock.exists() else None
+            out.append((p, "running" if free is False else "free" if free else "unknown"))
+    return out
+
+
+def check_rebuild_leftovers(r: Report, project: Path):
+    """Information only: doctor deletes nothing."""
+    for folder, state in rebuild_leftovers(project):
+        what = "an unfinished rebuilt version" if folder.parent.name == "workflows" else "a rebuild's test session"
+        if state == "running":
+            msg = f"{folder}: {what}; its rebuild is still running (its lock is held). Leave it"
+        elif state == "free":
+            msg = (f"{folder}: {what} left by a rebuild that stopped (its lock is free). It can go: the next rebuild "
+                   "deletes it, or delete it by hand")
+        else:
+            msg = (f"{folder}: {what} with no lock file, so doctor can't tell whether it is still in use. Rebuild "
+                   "never deletes it; delete it by hand only if no rebuild is running")
+        r.add("catalog", "rebuild leftovers", "ok", msg)
 
 
 def check_gitignore(r: Report, project: Path):
@@ -738,6 +796,7 @@ def run_checks(args, env=None, claude_dir: Path | None = None, opener=None) -> R
     check_loaded_once(r, args.plugin_root, claude_dir, project)
     check_catalog(r, args.catalog_dir, env, args.config_catalog_dir)
     check_catalog_contents(r, uv, args.catalog_dir, env, args.config_catalog_dir)
+    check_rebuild_leftovers(r, project)
     check_gitignore(r, project)
     deploy = args.deploy or args.online
     pegasus = getattr(args, "pegasus", False)

@@ -564,3 +564,139 @@ def test_stub_tested_here_only_on_this_machine(mine, fake, capsys, tmp_path, mon
     there = B.start_lines(project, WID, vhash)
     assert all(f"imported): stub-tested on {B.socket.gethostname()} 20" in x for x in there)
     assert f"stub-tested on {B.socket.gethostname()} 20" in lines(rplan(mine, WID, tmp_path / "p2", capsys))
+
+
+# ── 10a: a session's stub test of imported code; doctor and the leftovers ──
+
+PEEK = ("import os\n\ndef main(inputs, outputs, params):\n"
+        "    open(list(outputs.values())[0], 'w').write(repr((os.environ.get('MY_DECLARED'), "
+        "os.environ.get('NOT_DECLARED'))))\n")
+
+
+def peek_session(tmp_path, catalog, sources=None, code=PEEK):
+    session = tmp_path / "session"
+    nd = session / "functions" / "peek"
+    nd.mkdir(parents=True)
+    (nd / "test_data").mkdir()
+    (nd / "peek.py").write_text(code)
+    (nd / "peek.deps.txt").write_text("")
+    spec = {"name": "w", "nodes": [{"name": "peek", "inputs": [], "outputs": [{"name": "out.txt"}], "rank": 1,
+                                    "secrets": ["MY_DECLARED"]}], "edges": []}
+    (session / "state.json").write_text(json.dumps({"spec": spec, "stubtest_mode": "strict", "catalog_dir": str(catalog),
+                                                    "catalog_sources": sources or {}}))
+    return session, nd
+
+
+def catalog_with_peek(tmp_path, imported=True):
+    root = tmp_path / "catalog"
+    (root / "functions" / "peek" / "v1").mkdir(parents=True)
+    (root / "functions" / "peek" / "v1" / "main.py").write_text(PEEK)
+    if imported:
+        (root / "imports").mkdir()
+        (root / "imports" / "20261224T000000Z-abcd.json").write_text(json.dumps(
+            {"functions": [{"from": {"name": "peek", "version": 1}, "to": {"name": "peek", "version": 1}, "created": True}]}))
+    return root
+
+
+SRC = {"peek": {"name": "peek", "version": 1, "code_hash": "x", "spec_hash": "y"}}
+
+
+LIMITED, FULL = "('yes', None)", "('yes', 'no')"
+
+
+@pytest.mark.parametrize("case,want,imported", [
+    ("imported", LIMITED, "peek@v1"),
+    ("adapted from an imported version", LIMITED, "adapted from peek@v1"),
+    ("saved here", FULL, None),
+    ("adapted from a version saved here", FULL, None),
+    ("not from the catalog", FULL, None)])
+def test_a_sessions_stub_test_limits_secrets_for_imported_code_only(tmp_path, monkeypatch, case, want, imported):
+    catalog = catalog_with_peek(tmp_path, imported="imported" in case)
+    code = PEEK + "\n# adapted\n" if case.startswith("adapted") else PEEK
+    session, nd = peek_session(tmp_path, catalog, None if case == "not from the catalog" else SRC, code)
+    monkeypatch.setenv("MY_DECLARED", "yes")
+    monkeypatch.setenv("NOT_DECLARED", "no")
+    r = stubtest.run_stubtest(session, "peek", "strict")
+    assert r["ok"], r["tail"]
+    assert (nd / "test_output" / "out.txt").read_text() == want
+    if imported:
+        assert r["imported"] == imported and "only the secrets the step declares" in r["environment"]
+        assert f'"imported": "{imported}"' in (nd / "stubtest.log").read_text()
+    else:
+        assert "imported" not in r and "environment" not in r
+
+
+@pytest.mark.parametrize("damage", ["not json", "not a record", "unreadable"])
+def test_unreadable_import_records_give_the_limited_environment_and_say_so(tmp_path, monkeypatch, damage):
+    catalog = catalog_with_peek(tmp_path, imported=False)
+    (catalog / "imports").mkdir()
+    bad = catalog / "imports" / "20261224T000000Z-ffff.json"
+    bad.write_text({"not json": "{half", "not a record": "[1, 2]", "unreadable": "{}"}[damage])
+    if damage == "unreadable":
+        bad.chmod(0)
+    session, nd = peek_session(tmp_path, catalog, SRC)
+    monkeypatch.setenv("MY_DECLARED", "yes")
+    monkeypatch.setenv("NOT_DECLARED", "no")
+    try:
+        r = stubtest.run_stubtest(session, "peek", "strict")
+    finally:
+        bad.chmod(0o644)
+    assert r["ok"] and (nd / "test_output" / "out.txt").read_text() == LIMITED
+    log = (nd / "stubtest.log").read_text()
+    assert "the import records could not be read" in log and "so it is treated as imported" in log
+    assert r["imported"] == "peek@v1 (the catalog's import records cannot be read)"
+
+
+def test_a_failure_in_the_limited_environment_says_only_declared_secrets_were_visible(tmp_path, monkeypatch):
+    catalog = catalog_with_peek(tmp_path)
+    needs = PEEK.replace("os.environ.get('NOT_DECLARED')", "os.environ['NOT_DECLARED']")
+    (catalog / "functions" / "peek" / "v1" / "main.py").write_text(needs)
+    session, nd = peek_session(tmp_path, catalog, SRC, needs)
+    monkeypatch.setenv("NOT_DECLARED", "no")
+    r = stubtest.run_stubtest(session, "peek", "strict")
+    assert not r["ok"] and "KeyError: 'NOT_DECLARED'" in r["tail"]
+    assert "[stub] Only the secrets this step declares were visible (MY_DECLARED)" in r["tail"]
+    assert "declare it in the step's secrets" in (nd / "stubtest.log").read_text()
+
+
+def test_doctor_lists_rebuild_leftovers_by_their_lock(tmp_path, monkeypatch):
+    import doctor
+    monkeypatch.setattr(B.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    project = tmp_path / "project"
+    ids.claim_workflows_root(project)
+    assert doctor.rebuild_leftovers(project) == []
+    base = B.temp_base()
+    with B.claimed(base / "11-aa") as running:
+        running.mkdir()
+        (base / "12-bb").mkdir()           # its lock file is there and free: a killed rebuild
+        (base / "12-bb.lock").write_text("")
+        (base / "13-cc").mkdir()           # no lock file
+        (project / "workflows" / f".{WID}.tmp-rebuild-14-dd").mkdir()
+        (project / "workflows" / f".{WID}.tmp-rebuild-14-dd.lock").write_text("")
+        (base / "not-ours").mkdir()
+        got = {p.name: st for p, st in doctor.rebuild_leftovers(project)}
+        assert got == {"11-aa": "running", "12-bb": "free", "13-cc": "unknown", f".{WID}.tmp-rebuild-14-dd": "free"}
+        r = doctor.Report()
+        doctor.check_rebuild_leftovers(r, project)
+        text = "\n".join(x["message"] for x in r.rows)
+        assert {x["status"] for x in r.rows} == {"ok"}
+        assert "11-aa: a rebuild's test session; its rebuild is still running (its lock is held). Leave it" in text
+        assert "12-bb: a rebuild's test session left by a rebuild that stopped (its lock is free). It can go" in text
+        assert "13-cc: a rebuild's test session with no lock file, so doctor can't tell whether it is still in use" in text
+        assert f".{WID}.tmp-rebuild-14-dd: an unfinished rebuilt version left by a rebuild that stopped" in text
+        # read only: nothing deleted, no lock file made, and the running rebuild's lock still held
+        assert running.is_dir() and (base / "12-bb").is_dir() and not (base / "13-cc.lock").exists()
+        with pytest.raises(OSError):
+            import fcntl
+            with open(running.with_name("11-aa.lock")) as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # what doctor calls free, the next rebuild deletes; the others stay
+        gone = {Path(x).name for x in B.clean_leftovers(project)}
+        assert gone == {"12-bb", f".{WID}.tmp-rebuild-14-dd"} and running.is_dir() and (base / "13-cc").is_dir()
+
+
+def test_doctor_and_rebuild_agree_on_the_leftover_names():
+    import doctor
+    assert doctor.REBUILD_TEMP == B.TEMP_BASE
+    assert doctor.REBUILD_SESSION_RX.pattern == B.SESSION_RX.pattern
+    assert doctor.REBUILD_VERSION_RX.pattern == B.VERSION_RX.pattern

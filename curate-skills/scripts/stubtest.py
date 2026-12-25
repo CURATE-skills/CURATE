@@ -35,9 +35,11 @@ Modes (default: the run's pinned state.stubtest_mode):
   parity  original CURATE behaviour: rank 1 only, no dependency install, and a
           ModuleNotFoundError counts as a pass when deps.txt declares packages.
 
-Environment: everything but the deploy and provider credentials in SCRUBBED_ENV. A rebuild testing
-code imported from another catalog (catalog_rebuild.py, run_stubtest(only_secrets=True)) gives the
-code the system's variables (SYSTEM_ENV) and only the secrets its step declares.
+Environment: everything but the deploy and provider credentials in SCRUBBED_ENV. Code from another
+catalog (a session's step whose origin is an imported version, reused or adapted from it, or whose
+origin's import records cannot be read: imported_from; and every step a rebuild tests,
+catalog_rebuild.py) gets the system's variables (SYSTEM_ENV) and only the secrets its step declares;
+a failure then says so.
 
 Prints JSON {"ok": ...}; exit 0 pass, 1 fail, 2 bad input. Always writes
 functions/<node>/stubtest.log (the result JSON, a blank line, then the output).
@@ -295,10 +297,46 @@ def _run_plain(session: Path, spec: dict, node: dict, node_dir: Path, deps_file:
     return finish(tail)
 
 
+def imported_from(state: dict, node_name: str, code: str) -> tuple[str | None, str | None]:
+    """(what the step's code came from, a problem): ("split@v1", None) when the step's catalog origin (state
+    "catalog_sources") is a version an import wrote into the session's catalog (an import record in
+    <catalog>/imports/ created it), "adapted from split@v1" when the step's code is no longer that version's;
+    (None, None) when the origin was saved here, or there is none. If the step has an origin but the import
+    records cannot be read: ("<origin> (the catalog's import records cannot be read)", the reason), and the
+    code is treated as imported. Code adapted here becomes saved here once Gate 5 saves it (a later session's
+    origin is then that saved version). Reads only; standard library only."""
+    src = (state.get("catalog_sources") or {}).get(node_name) or {}
+    root, name, version = state.get("catalog_dir"), src.get("name"), src.get("version")
+    if not (isinstance(name, str) and isinstance(version, int)):
+        return None, None
+    label = f"{name}@v{version}"
+    try:
+        main = Path(root or "") / "functions" / name / f"v{version}" / "main.py"
+        same = main.is_file() and main.read_text() == code
+        how = label if same else f"adapted from {label}"
+        folder = Path(root or "") / "imports"
+        if not root or not re.fullmatch(r"[a-z0-9_]+", name):
+            raise ValueError(f"the origin {label} has no catalog folder recorded")
+        if folder.exists() and not folder.is_dir():
+            raise ValueError(f"{folder} is not a folder")
+        for rec in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            data = json.loads(rec.read_text())
+            if not isinstance(data, dict):
+                raise ValueError(f"{rec.name} is not an import record")
+            for f in data.get("functions") or []:
+                to = f.get("to") or {}
+                if f.get("created") and to.get("name") == name and to.get("version") == version:
+                    return how, None
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        return f"{label} (the catalog's import records cannot be read)", str(e)
+    return None, None
+
+
 def run_stubtest(session: Path, node_name: str, mode: str | None = None, timeout: int = 60,
-                 only_secrets: bool = False) -> dict:
-    """`only_secrets`: the code sees the system's variables and only the secrets its step declares
-    (catalog_rebuild.py, for code imported from another catalog); else everything but SCRUBBED_ENV."""
+                 only_secrets: bool | None = None) -> dict:
+    """`only_secrets`: the code sees the system's variables and only the secrets its step declares;
+    else everything but SCRUBBED_ENV. True for catalog_rebuild.py; None (a session): only for a step
+    whose code was imported from another catalog (imported_from)."""
     state_path = session / "state.json"
     if not state_path.exists():
         raise InputError(f"{state_path} not found")
@@ -319,6 +357,10 @@ def run_stubtest(session: Path, node_name: str, mode: str | None = None, timeout
               "network_error_suspected": False, "missing_outputs": [], "tail": ""}
 
     def finish(tail: str) -> dict:
+        if result.get("environment") and not result["ok"]:
+            tail += ("\n[stub] Only the secrets this step declares were visible"
+                     f" ({', '.join(node.get('secrets') or []) or 'it declares none'}): {result['environment']}. "
+                     "If it needs another secret or variable, declare it in the step's secrets.")
         result["tail"] = tail[-TAIL:]
         node_dir.mkdir(parents=True, exist_ok=True)
         log_path.write_text(json.dumps({k: v for k, v in result.items() if k != "tail"}, indent=2)
@@ -332,6 +374,18 @@ def run_stubtest(session: Path, node_name: str, mode: str | None = None, timeout
         return finish(NOT_PLAIN.format(node=node_name, problems="\n".join(
             f"- {p}" for p in PC.plain_problems(code))))
     result.update(harness="plain", returns=[], empty_external_inputs=[], missing_inputs=[])
+    if only_secrets is None:
+        imported, problem = imported_from(state, node_name, code)
+        only_secrets = bool(imported)
+        if imported:
+            result["imported"] = imported
+        if problem:
+            result["import_records_problem"] = problem
+    if only_secrets:
+        result["environment"] = "only the secrets the step declares" + (
+            f" (code from another catalog: {result['imported']})" if result.get("imported") else "") + (
+            f"; the import records could not be read ({result['import_records_problem']}), so it is treated as "
+            "imported" if result.get("import_records_problem") else "")
     return _run_plain(session, spec, node, node_dir, deps_file, strict, timeout, result, finish,
                       list(node.get("secrets") or []) if only_secrets else None)
 
